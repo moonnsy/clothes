@@ -44,8 +44,46 @@ let currentType = 'char'; // 'char' | 'user'
 let currentFolder = 'All'; // 'All' | folderName
 let currentSubCategory = 'all'; // 'all' | 'outfit' | 'hairstyle' | 'accessory' | 'makeup'
 let editingItemTags = []; // string[]
+let editingItemVariations = []; // { id, label, description, preview? }[]
+let variationBusy = false;
+let oocModalTarget = 'describe'; // 'describe' | 'suggest' | 'variations'
 let filterActiveOnly = false;
 let itemToDeleteId = null;
+
+// --- VARIATION ID HELPERS ---
+// An equipped clothes slot holds either "itemId" (the base look) or "itemId::varId"
+// (one of the item's variations). Keeping it in a single string preserves full
+// compatibility with existing chat metadata, renames, and exports.
+function parseActiveId(rawId) {
+    if (typeof rawId !== 'string' || !rawId) return { itemId: null, variationId: null };
+    const sep = rawId.indexOf('::');
+    if (sep === -1) return { itemId: rawId, variationId: null };
+    return { itemId: rawId.slice(0, sep), variationId: rawId.slice(sep + 2) || null };
+}
+
+function makeActiveId(itemId, variationId) {
+    if (!itemId) return null;
+    return variationId ? `${itemId}::${variationId}` : itemId;
+}
+
+function getItemVariations(item) {
+    return Array.isArray(item?.variations) ? item.variations.filter(v => v && v.id) : [];
+}
+
+/** Resolves an active slot value ("itemId" or "itemId::varId") to the item and variation. */
+function resolveEquippedItem(rawId) {
+    const { itemId, variationId } = parseActiveId(rawId);
+    if (!itemId) return null;
+    const item = clothesState.items.find(i => i.id === itemId);
+    if (!item) return null;
+    const variation = variationId ? getItemVariations(item).find(v => v.id === variationId) || null : null;
+    const baseName = item.name || '';
+    const displayName = variation
+        ? (baseName ? `${baseName} — ${variation.label || 'Variation'}` : (variation.label || 'Variation'))
+        : baseName;
+    const description = (variation && variation.description) ? variation.description : (item.description || '');
+    return { item, variation, displayName, description };
+}
 
 // --- CHAT SPECIFIC STATE ---
 function getActiveItems(mode = currentMode) {
@@ -228,14 +266,17 @@ function updateSTScriptVariables() {
             const itemObjOrId = activeItems[entityName];
             const itemIds = mode === 'clothes' ? Object.values(itemObjOrId || {}) : [itemObjOrId];
 
-            itemIds.forEach(itemId => {
-                const item = clothesState.items.find(i => i.id === itemId);
+            itemIds.forEach(rawId => {
+                const resolved = mode === 'clothes' ? resolveEquippedItem(rawId) : null;
+                const item = resolved ? resolved.item : clothesState.items.find(i => i.id === rawId);
                 if (item) {
                     const subCatNames = { outfit: 'Outfit', hairstyle: 'Hairstyle', accessory: 'Accessories', makeup: 'Makeup' };
                     const modeLabel = mode === 'location' ? 'Location' : (subCatNames[item.subCategory || 'outfit'] || 'Outfit');
-                    let text = `${entityName}'s ${modeLabel}: ${item.name}`;
+                    const nameStr = resolved ? resolved.displayName : item.name;
+                    const descStr = resolved ? resolved.description : item.description;
+                    let text = `${entityName}'s ${modeLabel}: ${nameStr}`;
                     if (item.tags && item.tags.length > 0) text += " (" + item.tags.join(", ") + ")";
-                    if (item.description) text += "\n" + item.description;
+                    if (descStr) text += "\n" + descStr;
 
                     if (entityName === userName) {
                         if (userText) userText += "\n\n";
@@ -405,10 +446,13 @@ async function clImagesToDataUrls(sources) {
     return resolved.filter(Boolean);
 }
 
-/** True if any item still points at this image, as a photo or as its preview. */
+/** True if any item still points at this image, as a photo, its preview, or a variation preview. */
 function isImageReferenced(src) {
     if (!src) return false;
-    return (clothesState.items || []).some(item => item.preview === src || getItemImages(item).includes(src));
+    return (clothesState.items || []).some(item =>
+        item.preview === src
+        || getItemImages(item).includes(src)
+        || getItemVariations(item).some(v => v.preview === src));
 }
 
 /**
@@ -722,7 +766,10 @@ function buildModal() {
                     <span class="cl-label" id="cl-edit-label-desc">Outfit Description (Context)</span>
                     <textarea id="cl-desc-edit" class="cl-input-field" style="resize:vertical; min-height:80px;" placeholder="AI will describe the outfit here, or write manually..."></textarea>
 
-                    <button class="cl-btn" id="cl-btn-describe-edit" title="Hold or Right-Click to add an OOC note"><i class="fa-solid fa-wand-magic-sparkles"></i> Describe with AI</button>
+                    <div class="cl-ai-actions-row">
+                        <button class="cl-btn" id="cl-btn-describe-edit" title="Hold or Right-Click to add an OOC note"><i class="fa-solid fa-wand-magic-sparkles"></i> Describe with AI</button>
+                        <button class="cl-btn cl-btn-secondary" id="cl-btn-suggest-edit" title="Suggest an outfit based on the current RP (Hold or Right-Click to add an OOC note)"><i class="fa-solid fa-lightbulb"></i> Suggest outfit</button>
+                    </div>
 
                     <div id="cl-preview-block">
                         <span class="cl-label">Card preview</span>
@@ -734,6 +781,17 @@ function buildModal() {
                                 <div class="cl-preview-hint">Drawn from the description above, square. The photos you attached stay untouched.</div>
                             </div>
                         </div>
+                    </div>
+
+                    <div id="cl-variations-block">
+                        <span class="cl-label">Variations (Stack)</span>
+                        <div class="cl-var-toolbar">
+                            <button class="cl-btn" id="cl-btn-gen-variations" title="AI splits the outfit into lighter/undressed variations (Hold or Right-Click to add an OOC note)"><i class="fa-solid fa-layer-group"></i> Auto-split with AI</button>
+                            <button class="cl-btn cl-btn-secondary" id="cl-btn-add-variation" title="Add a variation manually"><i class="fa-solid fa-plus"></i></button>
+                        </div>
+                        <button class="cl-btn cl-btn-secondary" id="cl-btn-gen-all-var-previews" style="display:none; margin-top:8px;"><i class="fa-solid fa-images"></i> Generate previews for all variations</button>
+                        <div class="cl-preview-hint" id="cl-variations-hint">Removes outer layers, shoes or pieces as variations stacked inside this card. The label is drawn over the preview automatically.</div>
+                        <div class="cl-variations-list" id="cl-variations-list"></div>
                     </div>
 
                     <button class="cl-btn cl-btn-secondary" id="cl-btn-save-edit" style="margin-top: 10px;"><i class="fa-solid fa-floppy-disk"></i> Save Changes</button>
@@ -889,12 +947,30 @@ function buildModal() {
         <!-- Custom OOC Modal -->
         <div id="cl-custom-prompt-modal" class="cl-modal-overlay" style="display:none;">
             <div class="cl-modal-box">
-                <h3 style="margin-top:0; color:#E5E7EB; font-size:1.1em;">Describe with AI</h3>
+                <h3 id="cl-custom-prompt-title" style="margin-top:0; color:#E5E7EB; font-size:1.1em;">Describe with AI</h3>
                 <p style="font-size:0.85em; color:#9CA3AF; margin-bottom:10px;">Add OOC instructions (optional):</p>
                 <textarea id="cl-custom-ooc-input" class="cl-input-field" style="min-height:80px; resize:vertical;" placeholder="E.g., It's a cyberpunk style, focus on neon colors..."></textarea>
                 <div style="display:flex; justify-content:center; gap:10px; margin-top:15px;">
                     <button class="cl-btn cl-btn-secondary" id="cl-btn-cancel-ooc" style="flex:1; margin:0; padding:10px;">Cancel</button>
                     <button class="cl-btn" id="cl-btn-generate-ooc" style="flex:1; margin:0; padding:10px;"><i class="fa-solid fa-wand-magic-sparkles"></i> Generate</button>
+                </div>
+            </div>
+        </div>
+
+        <!-- Variation Stack Picker Modal -->
+        <div id="cl-variation-picker-modal" class="cl-modal-overlay" style="display:none;">
+            <div class="cl-modal-box cl-var-picker-box">
+                <div class="cl-var-picker-header">
+                    <h3 id="cl-var-picker-title" style="margin:0; color:#E5E7EB; font-size:1.05em; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">Outfit Variations</h3>
+                    <div style="display:flex; gap:8px; align-items:center; flex-shrink:0;">
+                        <button class="cl-card-btn" id="cl-var-picker-edit" title="Edit outfit & variations" style="flex:none; padding:6px 10px;"><i class="fa-solid fa-pen"></i></button>
+                        <i class="fa-solid fa-xmark cl-close" id="cl-var-picker-close"></i>
+                    </div>
+                </div>
+                <div class="cl-var-picker-grid" id="cl-var-picker-grid"></div>
+                <div style="display:flex; justify-content:center; gap:10px; margin-top:12px;">
+                    <button class="cl-btn cl-btn-secondary" id="cl-var-picker-unequip" style="flex:1; margin:0; padding:10px; display:none;"><i class="fa-solid fa-ban"></i> Unequip</button>
+                    <button class="cl-btn cl-btn-secondary" id="cl-var-picker-done" style="flex:1; margin:0; padding:10px;">Close</button>
                 </div>
             </div>
         </div>
@@ -1529,12 +1605,16 @@ function applySection(section) {
         $('#cl-folder-select option[value="All"]').text('All Locations');
         $('#cl-subcategory-wrapper').hide();
         $('#cl-edit-subcategory-wrapper').hide();
+        $('#cl-btn-suggest-edit').hide();
+        $('#cl-variations-block').hide();
     } else {
         $('#cl-edit-label-name').text('Name');
         $('#cl-edit-label-desc').text('Outfit Description (Context)');
         $('#cl-folder-select option[value="All"]').text('All Outfits');
         $('#cl-subcategory-wrapper').show();
         $('#cl-edit-subcategory-wrapper').show();
+        $('#cl-btn-suggest-edit').show();
+        $('#cl-variations-block').show();
     }
 
     renderTabs();
@@ -1924,9 +2004,18 @@ function bindEvents() {
         $(this).val('');
     });
 
-    function openOOCModal() {
-        const existingOOC = $('#cl-btn-describe-edit').data('ooc') || '';
-        $('#cl-custom-ooc-input').val(existingOOC);
+    const OOC_META = {
+        describe: { btn: '#cl-btn-describe-edit', title: 'Describe with AI', placeholder: "E.g., It's a cyberpunk style, focus on neon colors...", run: () => describeImageEdit() },
+        suggest: { btn: '#cl-btn-suggest-edit', title: 'Suggest outfit from RP', placeholder: "E.g., Something formal for a gala, dark colors...", run: () => suggestOutfitEdit() },
+        variations: { btn: '#cl-btn-gen-variations', title: 'Auto-split variations', placeholder: "E.g., Only remove jacket and shoes, or progressive undressing...", run: () => generateVariationsWithAI() },
+    };
+
+    function openOOCModal(target = 'describe') {
+        oocModalTarget = OOC_META[target] ? target : 'describe';
+        const meta = OOC_META[oocModalTarget];
+        const existingOOC = $(meta.btn).data('ooc') || '';
+        $('#cl-custom-prompt-title').text(meta.title);
+        $('#cl-custom-ooc-input').attr('placeholder', meta.placeholder).val(existingOOC);
         $('#cl-custom-prompt-modal').css('display', 'flex');
         $('#cl-custom-ooc-input').focus();
     }
@@ -1936,10 +2025,11 @@ function bindEvents() {
     });
 
     $('#cl-btn-generate-ooc').on('click', () => {
+        const meta = OOC_META[oocModalTarget] || OOC_META.describe;
         const ooc = $('#cl-custom-ooc-input').val();
-        $('#cl-btn-describe-edit').data('ooc', ooc);
+        $(meta.btn).data('ooc', ooc);
         $('#cl-custom-prompt-modal').hide();
-        describeImageEdit();
+        meta.run();
     });
 
     $('#cl-btn-cancel-delete').on('click', () => {
@@ -1959,7 +2049,7 @@ function bindEvents() {
         Object.keys(activeItems).forEach(entity => {
             if (currentMode === 'clothes') {
                 const subCat = item.subCategory || 'outfit';
-                if (activeItems[entity] && activeItems[entity][subCat] === item.id) {
+                if (activeItems[entity] && parseActiveId(activeItems[entity][subCat]).itemId === item.id) {
                     setActiveItem(entity, null, currentMode, subCat);
                 }
             } else {
@@ -1967,7 +2057,8 @@ function bindEvents() {
             }
         });
         
-        const orphanedImages = [...getItemImages(item), ...(item.preview ? [item.preview] : [])];
+        const varPreviews = getItemVariations(item).map(v => v.preview).filter(Boolean);
+        const orphanedImages = [...getItemImages(item), ...(item.preview ? [item.preview] : []), ...varPreviews];
 
         clothesState.items = clothesState.items.filter(i => i.id !== item.id);
         orphanedImages.forEach(src => { clDeleteImageFile(src); });
@@ -1979,32 +2070,46 @@ function bindEvents() {
         itemToDeleteId = null;
     });
 
-    let isDescribeLongPress = false;
-    let describePressTimer = null;
-
-    $('#cl-btn-describe-edit').on('mousedown touchstart', function(e) {
-        if (e.which === 3) return; // Ignore right click
-        isDescribeLongPress = false;
-        describePressTimer = setTimeout(() => {
-            isDescribeLongPress = true;
-            describePressTimer = null;
-            openOOCModal();
-        }, 600);
-    }).on('mouseup touchend mouseleave', function(e) {
-        if (describePressTimer) {
-            clearTimeout(describePressTimer);
-            describePressTimer = null;
-        }
-    }).on('click', function(e) {
-        if (isDescribeLongPress) {
+    function bindLongPressOOC(selector, target, onClick) {
+        let isLongPress = false;
+        let pressTimer = null;
+        $(selector).on('mousedown touchstart', function(e) {
+            if (e.which === 3) return;
+            isLongPress = false;
+            pressTimer = setTimeout(() => {
+                isLongPress = true;
+                pressTimer = null;
+                openOOCModal(target);
+            }, 600);
+        }).on('mouseup touchend mouseleave', function() {
+            if (pressTimer) {
+                clearTimeout(pressTimer);
+                pressTimer = null;
+            }
+        }).on('click', function(e) {
+            if (isLongPress) {
+                e.preventDefault();
+                e.stopPropagation();
+                return;
+            }
+            onClick();
+        }).on('contextmenu', function(e) {
             e.preventDefault();
-            e.stopPropagation();
-            return;
-        }
-        describeImageEdit();
-    }).on('contextmenu', function(e) {
-        e.preventDefault();
-        openOOCModal();
+            openOOCModal(target);
+        });
+    }
+
+    bindLongPressOOC('#cl-btn-describe-edit', 'describe', () => describeImageEdit());
+    bindLongPressOOC('#cl-btn-suggest-edit', 'suggest', () => suggestOutfitEdit());
+    bindLongPressOOC('#cl-btn-gen-variations', 'variations', () => generateVariationsWithAI());
+
+    $('#cl-btn-add-variation').on('click', addManualVariation);
+    $('#cl-btn-gen-all-var-previews').on('click', generateAllVariationPreviews);
+
+    // Variation stack picker modal events
+    $('#cl-var-picker-close, #cl-var-picker-done').on('click', closeVariationPicker);
+    $('#cl-variation-picker-modal').on('click', function(e) {
+        if (e.target === this) closeVariationPicker();
     });
 
     // API Profiles events
@@ -2276,7 +2381,8 @@ function normalizeForSearch(text) {
 }
 
 function itemMatchesSearch(item, words) {
-    const haystack = normalizeForSearch(`${item.name || ''}\n${item.description || ''}`);
+    const varText = getItemVariations(item).map(v => `${v.label || ''}\n${v.description || ''}`).join('\n');
+    const haystack = normalizeForSearch(`${item.name || ''}\n${item.description || ''}\n${varText}`);
     return words.every(w => haystack.includes(w));
 }
 
@@ -2447,7 +2553,7 @@ function renderGallery() {
         displayItems = tabItems.filter(item => {
             if (currentMode === 'clothes') {
                 const subCat = item.subCategory || 'outfit';
-                return activeItems[currentEntity] && activeItems[currentEntity][subCat] === item.id;
+                return activeItems[currentEntity] && parseActiveId(activeItems[currentEntity][subCat]).itemId === item.id;
             } else {
                 return activeItems[currentEntity] === item.id;
             }
@@ -2474,16 +2580,27 @@ function renderGallery() {
 
     displayItems.forEach(item => {
         const activeItems = getActiveItems(currentMode);
+        const variations = currentMode === 'clothes' ? getItemVariations(item) : [];
+        const hasStack = variations.length > 0;
         let isActive = false;
+        let activeVariation = null;
         if (currentMode === 'clothes') {
             const subCat = item.subCategory || 'outfit';
-            isActive = activeItems[currentEntity] && activeItems[currentEntity][subCat] === item.id;
+            const parsed = parseActiveId(activeItems[currentEntity]?.[subCat]);
+            if (parsed.itemId === item.id) {
+                isActive = true;
+                if (parsed.variationId) {
+                    activeVariation = variations.find(v => v.id === parsed.variationId) || null;
+                }
+            }
         } else {
             isActive = activeItems[currentEntity] === item.id;
         }
         
-        // A generated preview is the card's cover; without one, the attached photos are
-        const images = item.preview ? [item.preview] : getItemImages(item);
+        // Active variation's own preview takes precedence, otherwise the card's preview or attached photos
+        const images = (activeVariation && activeVariation.preview)
+            ? [activeVariation.preview]
+            : (item.preview ? [item.preview] : getItemImages(item));
         const imgCount = images.length;
         const placeholder = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
         
@@ -2495,15 +2612,26 @@ function renderGallery() {
             images.forEach(src => { cardImgHtml += `<img class="cl-card-img-cell" src="${src}">`; });
             cardImgHtml += '</div>';
         }
+
+        const stackBadgeHtml = hasStack
+            ? `<div class="cl-stack-badge" title="${1 + variations.length} variations"><i class="fa-solid fa-layer-group"></i> ${1 + variations.length}</div>`
+            : '';
+        const activeCaptionHtml = activeVariation && activeVariation.label
+            ? `<div class="cl-var-caption">${escapeHtml(activeVariation.label)}</div>`
+            : '';
         
         const subCatNames = { outfit: 'Outfit', hairstyle: 'Hairstyle', accessory: 'Accessory', makeup: 'Makeup' };
         const fallbackName = item.category === 'location' ? 'Location' : (subCatNames[item.subCategory || 'outfit'] || 'Outfit');
         
         const $card = $(`
-            <div class="cl-card ${isActive ? 'active-item' : ''}" data-id="${item.id}">
-                ${cardImgHtml}
+            <div class="cl-card ${isActive ? 'active-item' : ''} ${hasStack ? 'cl-card-stacked' : ''}" data-id="${item.id}">
+                <div class="cl-card-media">
+                    ${cardImgHtml}
+                    ${stackBadgeHtml}
+                    ${activeCaptionHtml}
+                </div>
                 <div class="cl-card-info">
-                    <div class="cl-card-title" title="${item.name}">${item.name || fallbackName}</div>
+                    <div class="cl-card-title" title="${escapeHtml(item.name || fallbackName)}">${escapeHtml(item.name || fallbackName)}</div>
                 </div>
                 <div class="cl-card-actions">
                     <button class="cl-card-btn cl-btn-edit"><i class="fa-solid fa-pen"></i></button>
@@ -2512,26 +2640,39 @@ function renderGallery() {
             </div>
         `);
 
-        // Click to select
+        // Click to select (or open stack picker when variations exist)
         $card.on('click', (e) => {
             if ($(e.target).closest('.cl-card-actions').length) return; // Ignore if clicking buttons
+            if (hasStack) {
+                openVariationPicker(item.id);
+                return;
+            }
             const activeItems = getActiveItems(currentMode);
+            let prevRaw = null;
             if (currentMode === 'clothes') {
                 const subCat = item.subCategory || 'outfit';
-                const currentlyActive = activeItems[currentEntity] && activeItems[currentEntity][subCat] === item.id;
+                prevRaw = activeItems[currentEntity]?.[subCat] || null;
+                const currentlyActive = prevRaw && parseActiveId(prevRaw).itemId === item.id;
                 setActiveItem(currentEntity, currentlyActive ? null : item.id, currentMode, subCat);
             } else {
                 setActiveItem(currentEntity, activeItems[currentEntity] === item.id ? null : item.id, currentMode);
             }
             updateContext();
             updateSTScriptVariables();
+
+            // If we just replaced an active variation on another card, rebuild so its cover/caption resets
+            if (prevRaw && parseActiveId(prevRaw).variationId) {
+                renderGallery();
+                return;
+            }
             
             // Update visually without rebuilding the DOM to prevent scroll jumps
             $('#cl-gallery-grid .cl-card').removeClass('active-item');
             const newActiveItems = getActiveItems(currentMode)[currentEntity];
             if (currentMode === 'clothes' && newActiveItems) {
-                Object.values(newActiveItems).forEach(id => {
-                    $(`#cl-gallery-grid .cl-card[data-id="${id}"]`).addClass('active-item');
+                Object.values(newActiveItems).forEach(rawId => {
+                    const { itemId } = parseActiveId(rawId);
+                    if (itemId) $(`#cl-gallery-grid .cl-card[data-id="${itemId}"]`).addClass('active-item');
                 });
             } else if (newActiveItems) {
                 $(`#cl-gallery-grid .cl-card[data-id="${newActiveItems}"]`).addClass('active-item');
@@ -2754,8 +2895,9 @@ function bindImageViewer() {
 function openEditView(itemId) {
     editingItemId = itemId;
     editingItemTags = [];
+    editingItemVariations = [];
     const stContext = getContext();
-    $('#cl-btn-describe-edit').removeData('ooc');
+    $('#cl-btn-describe-edit, #cl-btn-suggest-edit, #cl-btn-gen-variations').removeData('ooc');
     
     // Access editImages from the closure via the binding scope
     const getEditImages = () => { try { return window._clEditImages; } catch(e) { return []; } };
@@ -2769,6 +2911,12 @@ function openEditView(itemId) {
             if (item.tags && Array.isArray(item.tags)) {
                 editingItemTags = [...item.tags];
             }
+            editingItemVariations = getItemVariations(item).map(v => ({
+                id: v.id,
+                label: v.label || '',
+                description: v.description || '',
+                preview: v.preview || '',
+            }));
             // Multi-image: populate editImages
             window._clEditImages = [...getItemImages(item)];
         }
@@ -2780,8 +2928,10 @@ function openEditView(itemId) {
     }
     
     $('#cl-tags-input-edit').val('');
+    $('#cl-btn-suggest-edit').toggle(currentMode === 'clothes');
     renderEditTags();
     renderPreviewBlock();
+    renderVariationsBlock();
     showView('edit');
     // Render image slots after view is shown
     if (typeof renderImageSlots === 'undefined') {
@@ -2858,8 +3008,24 @@ async function saveCurrentEdit() {
         defaultName = `${subCatNames[subCategory] || 'Outfit'} ${editingItemId ? Math.max(1, count) : count + 1}`;
     }
 
+    const cleanVariations = currentMode === 'clothes'
+        ? editingItemVariations
+            .map(v => ({
+                id: v.id || generateId(),
+                label: String(v.label || '').trim(),
+                description: String(v.description || '').trim(),
+                ...(v.preview ? { preview: v.preview } : {}),
+            }))
+            .filter(v => v.label || v.description)
+        : [];
+
+    const existingItem = editingItemId ? clothesState.items.find(i => i.id === editingItemId) : null;
+    const previousVarPreviews = existingItem ? getItemVariations(existingItem).map(v => v.preview).filter(Boolean) : [];
+    const keptVarPreviews = new Set(cleanVariations.map(v => v.preview).filter(Boolean));
+    const droppedVarPreviews = previousVarPreviews.filter(src => !keptVarPreviews.has(src));
+
     if (editingItemId) {
-        const item = clothesState.items.find(i => i.id === editingItemId);
+        const item = existingItem;
         if (item) {
             item.name = name || defaultName;
             item.description = desc;
@@ -2867,6 +3033,8 @@ async function saveCurrentEdit() {
             item.imageBase64 = imgs[0] || '';
             item.subCategory = subCategory;
             item.tags = [...editingItemTags];
+            if (cleanVariations.length > 0) item.variations = cleanVariations;
+            else delete item.variations;
         }
     } else {
         const stContext = getContext();
@@ -2887,6 +3055,7 @@ async function saveCurrentEdit() {
             imageBase64: imgs[0] || '',
             tags: [...editingItemTags]
         };
+        if (cleanVariations.length > 0) newItem.variations = cleanVariations;
         // Tie the item to its NPC; everything else about it is an ordinary clothes item
         if (npcSection) newItem.npc = currentEntity;
         clothesState.items.push(newItem);
@@ -2910,6 +3079,7 @@ async function saveCurrentEdit() {
     
     // Now that the item points at the new files, drop the ones it no longer uses
     droppedImages.forEach(src => { clDeleteImageFile(src); });
+    droppedVarPreviews.forEach(src => { clDeleteImageFile(src); });
 
     saveState();
     updateSTScriptVariables();
@@ -2981,6 +3151,7 @@ function removeItemPreview() {
     saveState();
     clDeleteImageFile(old); // after the state no longer points at it
     renderPreviewBlock();
+    renderVariationsBlock();
 }
 
 /**
@@ -3126,7 +3297,10 @@ async function generatePreviewForCurrentEdit() {
         toastr.error('Preview failed: ' + e.message);
     } finally {
         setPreviewBusy(false);
-        if (currentView === 'edit') renderPreviewBlock();
+        if (currentView === 'edit') {
+            renderPreviewBlock();
+            renderVariationsBlock();
+        }
         else if (currentView === 'gallery') renderGallery();
     }
 }
@@ -3259,6 +3433,673 @@ async function describeImageEdit() {
     } finally {
         $btn.html(oldText).prop('disabled', false);
     }
+}
+
+// --- SHARED LLM & RP CONTEXT HELPERS ---
+async function callClothesLLM(prompt, { images = [], temperature = 0.7, maxTokens = null } = {}) {
+    const stContext = getContext();
+    if (!activeProfileName) {
+        const opts = { prompt, systemPrompt: '' };
+        if (images.length > 0) opts.imageList = images;
+        const resultText = await generateRaw(opts);
+        if (!resultText) throw new Error("API returned empty response.");
+        return resultText;
+    }
+
+    const profiles = stContext?.extensionSettings?.connectionManager?.profiles || [];
+    const profile = profiles.find(p => p.name === activeProfileName);
+    if (!profile) throw new Error(`Profile '${activeProfileName}' not found.`);
+
+    let content;
+    if (images.length > 0) {
+        content = [{ type: 'text', text: prompt }];
+        images.forEach(imgB64 => {
+            content.push({ type: 'image_url', image_url: { url: imgB64 } });
+        });
+    } else {
+        content = prompt;
+    }
+
+    const maxTokensRaw = maxTokens || parseInt(localStorage.getItem(currentMode === 'location' ? 'location_max_tokens' : 'clothes_max_tokens') || '4000', 10);
+    const resultText = await sendProfileRequest(profile, [{ role: 'user', content }], maxTokensRaw, temperature);
+    if (!resultText) {
+        throw new Error("API returned an empty response.");
+    }
+    return resultText;
+}
+
+/** Strips <think> blocks and markdown fences, then extracts JSON object or array. */
+function extractJsonFromLLM(rawText) {
+    let text = String(rawText || '').replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+    const fence = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
+    if (fence) text = fence[1].trim();
+    try {
+        return JSON.parse(text);
+    } catch (_) {
+        // Scan for outermost JSON array or object
+        const firstObj = text.indexOf('{');
+        const firstArr = text.indexOf('[');
+        const starts = [firstObj, firstArr].filter(i => i !== -1).sort((a, b) => a - b);
+        for (const start of starts) {
+            const openChar = text[start];
+            const closeChar = openChar === '{' ? '}' : ']';
+            const end = text.lastIndexOf(closeChar);
+            if (end > start) {
+                try {
+                    return JSON.parse(text.slice(start, end + 1));
+                } catch (_2) { /* try next */ }
+            }
+        }
+    }
+    return null;
+}
+
+/** Detects whether the RP chat or provided text is predominantly Russian (Cyrillic). */
+function detectPreferRussian(extraText = '') {
+    const stContext = getContext();
+    const recent = (Array.isArray(stContext?.chat) ? stContext.chat : [])
+        .filter(m => m && !m.is_system && m.mes)
+        .slice(-6)
+        .map(m => m.mes)
+        .join(' ');
+    const sample = `${extraText || ''} ${recent}`;
+    const cyrillic = (sample.match(/[а-яёА-ЯЁ]/g) || []).length;
+    if (extraText && /[а-яёА-ЯЁ]/.test(extraText)) return true;
+    return cyrillic >= 15;
+}
+
+/** Gathers target character/persona profile and recent RP messages for AI suggestions. */
+function gatherRPContextForEntity(entityName, entityType) {
+    const stContext = getContext();
+    const targetName = entityName || (entityType === 'user' ? (stContext?.name1 || 'User') : (stContext?.name2 || 'Character'));
+    let roleLabel = 'Character';
+    let profileParts = [];
+    let scenarioText = '';
+
+    if (entityType === 'user') {
+        roleLabel = 'User / Player Persona';
+        const personaDesc = String(stContext?.powerUserSettings?.persona_description || '').trim();
+        if (personaDesc) profileParts.push(personaDesc.slice(0, 1800));
+    } else if (entityType === 'char') {
+        roleLabel = 'Character';
+        let charObj = (stContext?.characters || []).find(c => c && c.name === targetName);
+        if (!charObj && typeof stContext?.characterId === 'number') {
+            charObj = stContext.characters?.[stContext.characterId];
+        }
+        if (charObj) {
+            if (charObj.description) profileParts.push(`Description: ${String(charObj.description).trim().slice(0, 1500)}`);
+            if (charObj.personality) profileParts.push(`Personality: ${String(charObj.personality).trim().slice(0, 500)}`);
+            if (charObj.scenario) scenarioText = String(charObj.scenario).trim().slice(0, 800);
+        }
+    } else {
+        roleLabel = 'NPC in the roleplay';
+    }
+
+    // Fallback scenario from active character when suggesting for User or NPC
+    if (!scenarioText && typeof stContext?.characterId === 'number') {
+        const activeChar = stContext.characters?.[stContext.characterId];
+        if (activeChar?.scenario) scenarioText = String(activeChar.scenario).trim().slice(0, 800);
+    }
+
+    // Recent chat messages (most recent ~18 non-system messages, capped at ~7000 chars)
+    const rawChat = (Array.isArray(stContext?.chat) ? stContext.chat : [])
+        .filter(m => m && !m.is_system && typeof m.mes === 'string' && m.mes.trim());
+    const recentLines = [];
+    let charBudget = 7000;
+    for (let i = rawChat.length - 1; i >= 0 && recentLines.length < 18 && charBudget > 0; i--) {
+        const m = rawChat[i];
+        const speaker = m.name || (m.is_user ? (stContext?.name1 || 'User') : (stContext?.name2 || 'Character'));
+        let body = m.mes.trim();
+        if (body.length > 900) body = body.slice(0, 900) + '...';
+        const line = `${speaker}: ${body}`;
+        recentLines.unshift(line);
+        charBudget -= line.length;
+    }
+
+    const profileText = profileParts.join('\n').trim();
+    const chatText = recentLines.join('\n\n').trim();
+    return {
+        targetName,
+        roleLabel,
+        profileText,
+        scenarioText,
+        chatText,
+        hasContext: !!(profileText || scenarioText || chatText),
+    };
+}
+
+// --- SUGGEST OUTFIT FROM RP ---
+async function suggestOutfitEdit() {
+    if (currentMode !== 'clothes') return;
+
+    const $btn = $('#cl-btn-suggest-edit');
+    if ($btn.prop('disabled')) return;
+    const oldHtml = $btn.html();
+    $btn.prop('disabled', true).html('<i class="fa-solid fa-spinner fa-spin"></i> Thinking...');
+
+    try {
+        const ctx = gatherRPContextForEntity(currentEntity, currentType);
+        const subCat = $('#cl-subcategory-edit').val() || 'outfit';
+        const promptType = localStorage.getItem('clothes_prompt') || 'brief';
+        const preferRu = detectPreferRussian();
+        const ooc = String($btn.data('ooc') || '').trim();
+
+        const outfitLengthRule = "LENGTH IS MANDATORY: for every garment, explicitly state its length using clear terms — tops and jackets: cropped, waist-length, hip-length, thigh-length, knee-length, ankle-length; skirts, dresses and coats: micro, mini, above-the-knee, knee-length, midi, tea-length, ankle-length, floor-length, with a train; trousers and shorts: short shorts, bermuda, cropped, ankle-length, full-length; sleeves: sleeveless, cap, short, elbow-length, three-quarter, long, extra-long. Also state the fit or silhouette (fitted, loose, oversized, A-line, bodycon, flowing).";
+        const strictNegative = "CRITICAL RESTRICTION: DO NOT describe the person's physical features (no hair color, eye color, skin tone, moles, freckles, body shape, or age) in the description. Focus ONLY on the garments/items.";
+
+        let subCatInstruction = '';
+        if (subCat === 'outfit') {
+            subCatInstruction = (promptType === 'detailed'
+                ? "Design a complete, detailed outfit (all layers from outerwear/tops/bottoms or dress to footwear and small outfit details) in a single cohesive paragraph."
+                : "Design a complete, concise outfit (under 5 sentences) covering style, lengths, colors, materials, footwear, and distinct clothing layers.")
+                + "\n" + outfitLengthRule;
+        } else if (subCat === 'hairstyle') {
+            subCatInstruction = "Design a fitting hairstyle in 2-3 sentences: length, texture, styling, and any hair accessories. Do NOT mention hair color, face, or clothing.";
+        } else if (subCat === 'accessory') {
+            subCatInstruction = "Design fitting accessories in 2-3 sentences: jewelry, headwear, eyewear, bags, belts, gloves, or scarves with materials, colors, and sizes/lengths.";
+        } else {
+            subCatInstruction = "Design fitting makeup in 2-3 sentences: eye makeup, lip color, and cosmetic styling.";
+        }
+
+        const contextBlocks = [];
+        contextBlocks.push(`TARGET PERSON: ${ctx.targetName} (${ctx.roleLabel})`);
+        if (ctx.profileText) contextBlocks.push(`TARGET PROFILE:\n${ctx.profileText}`);
+        if (ctx.scenarioText) contextBlocks.push(`SCENARIO:\n${ctx.scenarioText}`);
+        if (ctx.chatText) contextBlocks.push(`RECENT ROLEPLAY:\n${ctx.chatText}`);
+
+        let prompt = `You are a wardrobe stylist for a roleplay story.
+Read the roleplay context and target person's profile below, and invent a fitting ${subCat} specifically for ${ctx.targetName}.
+
+GENDER & FIT RULE:
+Determine ${ctx.targetName}'s gender, aesthetic, social status, and personal style strictly from their profile and the roleplay text. Design masculine, feminine, or unisex clothing strictly matching who ${ctx.targetName} actually is — NEVER guess the wrong gender. Also match the setting, era, weather, mood, and current situation in the roleplay.
+
+${subCatInstruction}
+${strictNegative}
+
+${contextBlocks.join('\n\n')}`;
+
+        if (ooc) {
+            prompt += `\n\n[User's OOC Instructions: ${ooc}]`;
+        }
+
+        prompt += `\n\nReturn ONLY valid JSON (no commentary) with this exact shape:
+{
+  "name": "Short evocative title (${preferRu ? 'in Russian, 2-4 words' : 'in English, 2-4 words'})",
+  "description": "The ${subCat} description in English (so it works seamlessly with image previews and roleplay prompts)",
+  "tags": ["2 to 4 short lowercase tags${preferRu ? ' in Russian or English matching the style' : ''}"]
+}`;
+
+        const raw = await callClothesLLM(prompt, { temperature: 0.85 });
+        const parsed = extractJsonFromLLM(raw);
+
+        if (parsed && typeof parsed === 'object' && parsed.description) {
+            if (parsed.name) $('#cl-name-edit').val(String(parsed.name).trim());
+            $('#cl-desc-edit').val(String(parsed.description).trim());
+            if (Array.isArray(parsed.tags) && editingItemTags.length === 0) {
+                parsed.tags
+                    .map(t => String(t || '').trim())
+                    .filter(Boolean)
+                    .slice(0, 5)
+                    .forEach(t => { if (!editingItemTags.includes(t)) editingItemTags.push(t); });
+                renderEditTags();
+            }
+        } else {
+            // Graceful fallback if the model returned plain text
+            const fallback = String(raw || '').replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+            if (!fallback) throw new Error('AI returned an empty suggestion.');
+            $('#cl-desc-edit').val(fallback);
+        }
+
+        await saveCurrentEdit();
+        toastr.success(`Suggested ${subCat} for ${ctx.targetName}!`);
+    } catch (e) {
+        console.error(LOG_PREFIX, e);
+        toastr.error('Could not suggest outfit: ' + e.message);
+    } finally {
+        $btn.prop('disabled', false).html(oldHtml);
+    }
+}
+
+// --- OUTFIT VARIATIONS (STACK / GRADATION) ---
+function getBasePreviewForCurrentEdit() {
+    const item = editingItemId ? clothesState.items.find(i => i.id === editingItemId) : null;
+    if (item?.preview) return item.preview;
+    const imgs = (window._clEditImages || []).filter(Boolean);
+    if (imgs.length > 0) return imgs[0];
+    return item ? (getItemImages(item)[0] || '') : '';
+}
+
+function getBasePreviewForItem(item) {
+    if (!item) return '';
+    if (item.preview) return item.preview;
+    return getItemImages(item)[0] || '';
+}
+
+function renderVariationsBlock() {
+    const isClothes = currentMode === 'clothes';
+    $('#cl-variations-block').toggle(isClothes);
+    if (!isClothes) return;
+
+    const $list = $('#cl-variations-list').empty();
+    const baseSrc = getBasePreviewForCurrentEdit();
+    const placeholder = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+
+    const missingPreviews = editingItemVariations.filter(v => !v.preview && v.description && v.description.trim()).length;
+    $('#cl-btn-gen-all-var-previews')
+        .toggle(missingPreviews > 0)
+        .prop('disabled', variationBusy || previewBusy);
+
+    if (editingItemVariations.length === 0) {
+        return;
+    }
+
+    editingItemVariations.forEach((v, idx) => {
+        const thumbSrc = v.preview || baseSrc || placeholder;
+        const hasOwnPreview = !!v.preview;
+        const $row = $(`
+            <div class="cl-var-row" data-var-id="${escapeHtml(v.id)}">
+                <div class="cl-var-thumb-wrap" title="${thumbSrc !== placeholder ? 'Tap to view full screen' : ''}">
+                    <img class="cl-var-thumb" src="${thumbSrc}" alt="">
+                    <div class="cl-var-caption">${escapeHtml(v.label || 'Variation')}</div>
+                </div>
+                <div class="cl-var-fields">
+                    <input type="text" class="cl-input-field cl-var-label-input" placeholder="Label (e.g. без обуви)" value="${escapeHtml(v.label || '')}">
+                    <textarea class="cl-input-field cl-var-desc-input" placeholder="Description of this variation..."></textarea>
+                    <div class="cl-var-row-actions">
+                        <button type="button" class="cl-card-btn cl-var-btn-gen" title="${hasOwnPreview ? 'Regenerate preview' : 'Generate preview'}"><i class="fa-solid fa-image"></i> ${hasOwnPreview ? 'Regen' : 'Preview'}</button>
+                        ${hasOwnPreview ? '<button type="button" class="cl-card-btn cl-var-btn-rm-img" title="Remove own preview (use base)"><i class="fa-solid fa-rotate-left"></i></button>' : ''}
+                        <button type="button" class="cl-card-btn cl-card-btn-del cl-var-btn-del" title="Delete variation"><i class="fa-solid fa-trash"></i></button>
+                    </div>
+                </div>
+            </div>
+        `);
+
+        $row.find('.cl-var-desc-input').val(v.description || '');
+
+        // Live sync label & caption overlay
+        $row.find('.cl-var-label-input').on('input', function() {
+            const val = $(this).val();
+            v.label = val;
+            $row.find('.cl-var-caption').text(val.trim() || 'Variation');
+        });
+        $row.find('.cl-var-desc-input').on('input', function() {
+            v.description = $(this).val();
+        });
+
+        // Tap thumbnail to view full screen
+        if (thumbSrc !== placeholder) {
+            $row.find('.cl-var-thumb-wrap').on('click', () => openImageViewer(thumbSrc));
+        }
+
+        // Generate preview for this single variation
+        $row.find('.cl-var-btn-gen').prop('disabled', variationBusy || previewBusy).on('click', () => {
+            generatePreviewForVariation(v.id);
+        });
+
+        // Remove own preview (fall back to base preview)
+        $row.find('.cl-var-btn-rm-img').on('click', () => {
+            removeVariationPreview(v.id);
+        });
+
+        // Delete variation
+        $row.find('.cl-var-btn-del').on('click', () => {
+            deleteVariation(v.id);
+        });
+
+        $list.append($row);
+    });
+}
+
+function addManualVariation() {
+    const baseDesc = String($('#cl-desc-edit').val() || '').trim();
+    const preferRu = detectPreferRussian($('#cl-name-edit').val());
+    editingItemVariations.push({
+        id: generateId(),
+        label: preferRu ? 'без обуви' : 'no shoes',
+        description: baseDesc,
+        preview: '',
+    });
+    renderVariationsBlock();
+    const $inputs = $('#cl-variations-list .cl-var-label-input');
+    if ($inputs.length) $inputs.last().focus().select();
+}
+
+function removeVariationPreview(varId) {
+    const v = editingItemVariations.find(x => x.id === varId);
+    if (!v || !v.preview) return;
+    const old = v.preview;
+    v.preview = '';
+    const item = editingItemId ? clothesState.items.find(i => i.id === editingItemId) : null;
+    if (item && Array.isArray(item.variations)) {
+        const stored = item.variations.find(x => x.id === varId);
+        if (stored) delete stored.preview;
+        saveState();
+    }
+    clDeleteImageFile(old);
+    renderVariationsBlock();
+}
+
+function deleteVariation(varId) {
+    const idx = editingItemVariations.findIndex(x => x.id === varId);
+    if (idx === -1) return;
+    const [removed] = editingItemVariations.splice(idx, 1);
+
+    // If this variation was currently equipped on any entity, fall back to the base item
+    if (editingItemId) {
+        const item = clothesState.items.find(i => i.id === editingItemId);
+        if (item) {
+            const activeItems = getActiveItems('clothes');
+            const subCat = item.subCategory || 'outfit';
+            Object.keys(activeItems).forEach(entity => {
+                const parsed = parseActiveId(activeItems[entity]?.[subCat]);
+                if (parsed.itemId === item.id && parsed.variationId === varId) {
+                    setActiveItem(entity, item.id, 'clothes', subCat);
+                }
+            });
+            item.variations = editingItemVariations.map(v => ({
+                id: v.id,
+                label: v.label,
+                description: v.description,
+                ...(v.preview ? { preview: v.preview } : {}),
+            }));
+            if (item.variations.length === 0) delete item.variations;
+            saveState();
+            updateSTScriptVariables();
+            updateContext();
+        }
+    }
+    if (removed?.preview) clDeleteImageFile(removed.preview);
+    renderVariationsBlock();
+}
+
+async function generateVariationsWithAI() {
+    if (variationBusy) return;
+    const description = String($('#cl-desc-edit').val() || '').trim();
+    if (!description) {
+        toastr.warning('Describe or suggest the outfit first before splitting it into variations.');
+        return;
+    }
+
+    const $btn = $('#cl-btn-gen-variations');
+    const oldHtml = $btn.html();
+    variationBusy = true;
+    $btn.prop('disabled', true).html('<i class="fa-solid fa-spinner fa-spin"></i> Splitting...');
+
+    try {
+        const itemName = String($('#cl-name-edit').val() || '').trim();
+        const preferRu = detectPreferRussian(itemName);
+        const ooc = String($btn.data('ooc') || '').trim();
+
+        let prompt = `You are a roleplay wardrobe assistant. Break down the following outfit into 3 to 6 practical, natural state variations (gradations) where layers or pieces are removed — for example removing outerwear/coat/jacket, removing shoes/boots (barefoot/in socks), removing top/shirt or outer dress layer, etc., depending on what garments actually exist in the outfit.
+
+ORIGINAL OUTFIT DESCRIPTION:
+${description}
+
+RULES:
+1. Only remove garments that actually exist in the original description. Make each variation distinct and useful for roleplay (for example: without outerwear -> without shoes -> without outerwear & shoes -> without top / down to inner layer).
+2. Each variation MUST have:
+   - "label": a very short, clean label (1 to 4 words, lowercase) stating what changed, e.g. ${preferRu ? '"без куртки", "без обуви", "без верха", "без куртки и обуви"' : '"no jacket", "barefoot", "no top", "no coat & shoes"'}. Write "label" in ${preferRu ? 'Russian' : 'English'}.
+   - "description": the COMPLETE, self-contained updated outfit description in the SAME language as the original description, keeping all remaining garments (with their exact colors, lengths, materials, and fit) and explicitly noting what is removed (e.g. barefoot, jacket removed, shirtless, etc.). NEVER describe physical body features (no hair/eye color, skin tone, body shape, or age).`;
+
+        if (ooc) {
+            prompt += `\n\n[User's OOC Instructions: ${ooc}]`;
+        }
+
+        prompt += `\n\nReturn ONLY a valid JSON array (no commentary), e.g.:
+[
+  { "label": "${preferRu ? 'без куртки' : 'no jacket'}", "description": "..." },
+  { "label": "${preferRu ? 'без обуви' : 'barefoot'}", "description": "..." }
+]`;
+
+        const raw = await callClothesLLM(prompt, { temperature: 0.65 });
+        const parsed = extractJsonFromLLM(raw);
+        const list = Array.isArray(parsed)
+            ? parsed
+            : (parsed && Array.isArray(parsed.variations) ? parsed.variations : null);
+
+        if (!list || list.length === 0) {
+            throw new Error('Could not parse variations from AI response.');
+        }
+
+        const nextVars = list
+            .map(entry => ({
+                id: generateId(),
+                label: String(entry?.label || '').trim().slice(0, 60),
+                description: String(entry?.description || '').trim(),
+                preview: '',
+            }))
+            .filter(v => v.label && v.description);
+
+        if (nextVars.length === 0) {
+            throw new Error('AI returned no valid variations.');
+        }
+
+        editingItemVariations = nextVars;
+        await saveCurrentEdit();
+        renderVariationsBlock();
+        toastr.success(`Created ${nextVars.length} outfit variations!`);
+    } catch (e) {
+        console.error(LOG_PREFIX, e);
+        toastr.error('Auto-split failed: ' + e.message);
+    } finally {
+        variationBusy = false;
+        $btn.prop('disabled', false).html(oldHtml);
+        renderVariationsBlock();
+    }
+}
+
+/** Generates a preview image for one variation. The label text is NEVER added to the image prompt. */
+async function generatePreviewForVariation(varId, prePickedRef = undefined) {
+    if (previewBusy || variationBusy) return false;
+    const variation = editingItemVariations.find(v => v.id === varId);
+    if (!variation) return false;
+
+    const description = String(variation.description || '').trim();
+    if (!description) {
+        toastr.warning('This variation has no description yet.');
+        return false;
+    }
+
+    const stContext = getContext();
+    const cfg = getImageGenConfig(stContext.extensionSettings);
+    if (!cfg.ok) {
+        toastr.error(cfg.error);
+        return false;
+    }
+
+    const chosenCategory = $('#cl-subcategory-edit').val();
+    const category = PREVIEW_CATEGORIES.includes(chosenCategory) ? chosenCategory : 'outfit';
+    const style = resolveStyle(stContext.extensionSettings[IIG_MODULE_NAME]);
+
+    let reference = null;
+    if (prePickedRef !== undefined) {
+        reference = prePickedRef;
+    } else if (cfg.supportsReferences) {
+        const picked = await pickPreviewReference(currentEntity, style);
+        if (picked === undefined) return false;
+        reference = picked.entry;
+    }
+
+    const $btn = $(`.cl-var-row[data-var-id="${varId}"] .cl-var-btn-gen`);
+    const oldBtnHtml = $btn.html();
+    variationBusy = true;
+    $btn.prop('disabled', true).html('<i class="fa-solid fa-spinner fa-spin"></i> ...');
+
+    try {
+        await saveCurrentEdit();
+        const itemId = editingItemId;
+        if (!itemId) throw new Error('Could not save the item first.');
+
+        const references = [];
+        if (reference) {
+            const refDataUrl = await clImageToDataUrl(reference.src);
+            if (!refDataUrl) throw new Error('Could not read the reference picture.');
+            references.push(splitDataUrl(refDataUrl));
+        }
+
+        const prompt = buildPreviewPrompt({
+            template: getPreviewTemplate(category),
+            style: style.text,
+            description,
+            hasReference: references.length > 0,
+        });
+
+        const generated = await generatePreviewImage(cfg, prompt, references, text => {
+            $btn.html(`<i class="fa-solid fa-spinner fa-spin"></i> ${escapeHtml(text)}`);
+        });
+        const generatedDataUrl = await resolveToDataUrl(generated);
+        const compact = await compressImage(generatedDataUrl, 1024, 1024, 0.9);
+
+        const item = clothesState.items.find(i => i.id === itemId);
+        if (!item) return false;
+
+        const path = await clUploadImage(compact, `${itemId}_var_${varId}`);
+        const previous = variation.preview;
+        variation.preview = path;
+        const storedVar = getItemVariations(item).find(v => v.id === varId);
+        if (storedVar) storedVar.preview = path;
+        if (reference && reference.key) localStorage.setItem(PREVIEW_LAST_REF_KEY, reference.key);
+
+        saveState();
+        if (previous && previous !== path) clDeleteImageFile(previous);
+        if (prePickedRef === undefined) toastr.success(`Preview ready for "${variation.label || 'variation'}"!`);
+        return true;
+    } catch (e) {
+        console.error(LOG_PREFIX, e);
+        toastr.error(`Preview failed (${variation.label || 'variation'}): ` + e.message);
+        return false;
+    } finally {
+        variationBusy = false;
+        $btn.prop('disabled', false).html(oldBtnHtml);
+        if (currentView === 'edit') renderVariationsBlock();
+        else if (currentView === 'gallery') renderGallery();
+    }
+}
+
+/** Picks a character reference once and generates previews for all variations missing one. */
+async function generateAllVariationPreviews() {
+    if (previewBusy || variationBusy) return;
+    const targets = editingItemVariations.filter(v => !v.preview && v.description && v.description.trim());
+    if (targets.length === 0) {
+        toastr.info('All variations already have previews.');
+        return;
+    }
+
+    const stContext = getContext();
+    const cfg = getImageGenConfig(stContext.extensionSettings);
+    if (!cfg.ok) {
+        toastr.error(cfg.error);
+        return;
+    }
+
+    const style = resolveStyle(stContext.extensionSettings[IIG_MODULE_NAME]);
+    let reference = null;
+    if (cfg.supportsReferences) {
+        const picked = await pickPreviewReference(currentEntity, style);
+        if (picked === undefined) return;
+        reference = picked.entry;
+    }
+
+    const $btn = $('#cl-btn-gen-all-var-previews');
+    const oldHtml = $btn.html();
+    let okCount = 0;
+
+    for (let i = 0; i < targets.length; i++) {
+        $btn.prop('disabled', true).html(`<i class="fa-solid fa-spinner fa-spin"></i> Generating ${i + 1} / ${targets.length}...`);
+        const ok = await generatePreviewForVariation(targets[i].id, reference);
+        if (ok) okCount++;
+        if (currentView !== 'edit') break;
+    }
+
+    $btn.prop('disabled', false).html(oldHtml);
+    if (okCount > 0) {
+        toastr.success(`Generated ${okCount} / ${targets.length} variation previews!`);
+    }
+    if (currentView === 'edit') renderVariationsBlock();
+}
+
+// --- VARIATION STACK PICKER (GALLERY) ---
+function openVariationPicker(itemId) {
+    const item = clothesState.items.find(i => i.id === itemId);
+    if (!item) return;
+
+    const variations = getItemVariations(item);
+    const subCat = item.subCategory || 'outfit';
+    const activeRaw = getActiveItems('clothes')[currentEntity]?.[subCat] || null;
+    const activeParsed = parseActiveId(activeRaw);
+    const isThisItemActive = activeParsed.itemId === item.id;
+
+    const subCatNames = { outfit: 'Outfit', hairstyle: 'Hairstyle', accessory: 'Accessory', makeup: 'Makeup' };
+    const fallbackName = subCatNames[subCat] || 'Outfit';
+    $('#cl-var-picker-title').text(item.name || fallbackName);
+
+    const $grid = $('#cl-var-picker-grid').empty();
+    const baseSrc = getBasePreviewForItem(item);
+    const placeholder = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+    const preferRu = detectPreferRussian(item.name || variations[0]?.label || '');
+
+    const equipSelection = (variationId) => {
+        const targetId = makeActiveId(item.id, variationId);
+        const alreadyActive = activeRaw === targetId;
+        setActiveItem(currentEntity, alreadyActive ? null : targetId, 'clothes', subCat);
+        updateContext();
+        updateSTScriptVariables();
+        closeVariationPicker();
+        renderGallery();
+    };
+
+    // Base (full) outfit card first
+    const baseActive = isThisItemActive && !activeParsed.variationId;
+    const $baseCard = $(`
+        <div class="cl-var-pick-card ${baseActive ? 'active-item' : ''}">
+            <div class="cl-var-pick-img-wrap">
+                <img class="cl-var-pick-img" src="${baseSrc || placeholder}" alt="">
+                <div class="cl-var-caption cl-var-caption-base">${escapeHtml(preferRu ? 'полный образ' : 'full look')}</div>
+            </div>
+        </div>
+    `);
+    $baseCard.on('click', () => equipSelection(null));
+    $grid.append($baseCard);
+
+    // Variation cards
+    variations.forEach(v => {
+        const isVarActive = isThisItemActive && activeParsed.variationId === v.id;
+        const src = v.preview || baseSrc || placeholder;
+        const $card = $(`
+            <div class="cl-var-pick-card ${isVarActive ? 'active-item' : ''}">
+                <div class="cl-var-pick-img-wrap">
+                    <img class="cl-var-pick-img" src="${src}" alt="">
+                    <div class="cl-var-caption">${escapeHtml(v.label || 'Variation')}</div>
+                </div>
+            </div>
+        `);
+        $card.on('click', () => equipSelection(v.id));
+        $grid.append($card);
+    });
+
+    $('#cl-var-picker-unequip')
+        .toggle(isThisItemActive)
+        .off('click')
+        .on('click', () => {
+            setActiveItem(currentEntity, null, 'clothes', subCat);
+            updateContext();
+            updateSTScriptVariables();
+            closeVariationPicker();
+            renderGallery();
+        });
+
+    $('#cl-var-picker-edit')
+        .off('click')
+        .on('click', () => {
+            closeVariationPicker();
+            openEditView(item.id);
+        });
+
+    $('#cl-variation-picker-modal').css('display', 'flex');
+}
+
+function closeVariationPicker() {
+    $('#cl-variation-picker-modal').hide();
 }
 
 // --- API PROFILE LOGIC ---
@@ -3712,13 +4553,13 @@ function updateContext() {
     const activeClothes = getActiveItems('clothes');
     Object.keys(activeClothes).forEach(entityName => {
         const itemIds = Object.values(activeClothes[entityName] || {});
-        itemIds.forEach(itemId => {
-            const item = clothesState.items.find(i => i.id === itemId);
-            if (item && item.description) {
+        itemIds.forEach(rawId => {
+            const resolved = resolveEquippedItem(rawId);
+            if (resolved && resolved.description) {
                 const subCatNames = { outfit: 'Outfit', hairstyle: 'Hairstyle', accessory: 'Accessories', makeup: 'Makeup' };
-                const modeLabel = subCatNames[item.subCategory || 'outfit'] || 'Outfit';
-                let namePart = item.name ? ` (${item.name})` : '';
-                clothesContextStr += `${entityName}'s ${modeLabel}${namePart}:\n${item.description}\n\n`;
+                const modeLabel = subCatNames[resolved.item.subCategory || 'outfit'] || 'Outfit';
+                let namePart = resolved.displayName ? ` (${resolved.displayName})` : '';
+                clothesContextStr += `${entityName}'s ${modeLabel}${namePart}:\n${resolved.description}\n\n`;
             }
         });
     });

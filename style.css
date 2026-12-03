@@ -649,3 +649,261 @@
 .cl-header.cl-header-tight-3 > div:first-child { gap: 2px !important; }
 .cl-header.cl-header-tight-3 .cl-mode-btn { padding: 7px 6px; }
 .cl-header.cl-header-tight-3 .cl-settings-icon { margin-right: 3px !important; }
+
+/* ==========================================
+   AI Actions Row (Describe + Suggest Outfit)
+   ========================================== */
+.cl-ai-actions-row {
+    display: flex;
+    gap: 8px;
+    margin-top: 15px;
+    flex-wrap: wrap;
+}
+.cl-ai-actions-row .cl-btn {
+    flex: 1 1 160px;
+    margin-top: 0;
+}
+
+/* ==========================================
+   Stacked Cards & Variation Caption Overlay
+   ========================================== */
+.cl-card-media {
+    position: relative;
+    width: 100%;
+    height: 140px;
+    overflow: hidden;
+    background-color: var(--cl-bg-input);
+}
+.cl-card-media .cl-card-img,
+.cl-card-media .cl-card-img-collage {
+    width: 100%;
+    height: 100%;
+    display: block;
+}
+.cl-card-media .cl-card-img-collage {
+    display: grid;
+    border-radius: 0;
+}
+.cl-card-stacked {
+    box-shadow:
+        3px 3px 0 -1px var(--cl-bg-secondary),
+        3px 3px 0 1px var(--cl-border),
+        6px 6px 0 -1px var(--cl-bg-primary),
+        6px 6px 0 1px var(--cl-border);
+}
+.cl-card-stacked.active-item {
+    box-shadow:
+        0 0 10px var(--cl-accent),
+        3px 3px 0 -1px var(--cl-bg-secondary),
+        3px 3px 0 1px var(--cl-accent),
+        6px 6px 0 -1px var(--cl-bg-primary),
+        6px 6px 0 1px var(--cl-border);
+}
+.cl-stack-badge {
+    position: absolute;
+    top: 7px;
+    left: 7px;
+    z-index: 3;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 3px 7px;
+    border-radius: 999px;
+    background: rgba(10, 14, 20, 0.72);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    color: #F3F4F6;
+    font-size: 0.72em;
+    font-weight: 600;
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    pointer-events: none;
+}
+.cl-var-caption {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 2;
+    padding: 20px 8px 6px 8px;
+    background: linear-gradient(to top, rgba(8, 10, 14, 0.92) 0%, rgba(8, 10, 14, 0.58) 62%, transparent 100%);
+    color: #F9FAFB;
+    font-family: 'Georgia', 'Palatino Linotype', 'Times New Roman', serif;
+    font-style: italic;
+    font-size: 0.8em;
+    line-height: 1.2;
+    letter-spacing: 0.35px;
+    text-align: center;
+    text-shadow: 0 1px 4px rgba(0, 0, 0, 0.9);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    pointer-events: none;
+}
+.cl-var-caption-base {
+    color: rgba(229, 231, 235, 0.88);
+    font-size: 0.75em;
+}
+
+/* ==========================================
+   Variations Editor (Edit View)
+   ========================================== */
+#cl-variations-block {
+    margin-top: 18px;
+    padding-top: 14px;
+    border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+.cl-var-toolbar {
+    display: flex;
+    gap: 8px;
+    align-items: stretch;
+}
+.cl-var-toolbar .cl-btn {
+    margin-top: 0;
+}
+#cl-btn-gen-variations {
+    flex: 1;
+}
+#cl-btn-add-variation {
+    width: 44px;
+    padding: 0;
+    flex-shrink: 0;
+}
+.cl-variations-list {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    margin-top: 12px;
+}
+.cl-variations-list:empty {
+    display: none;
+}
+.cl-var-row {
+    display: flex;
+    gap: 10px;
+    align-items: flex-start;
+    padding: 10px;
+    border-radius: 10px;
+    background: rgba(255, 255, 255, 0.03);
+    border: 1px solid var(--cl-border);
+}
+.cl-var-thumb-wrap {
+    position: relative;
+    width: 84px;
+    height: 84px;
+    flex-shrink: 0;
+    border-radius: 8px;
+    overflow: hidden;
+    border: 1px solid var(--cl-border);
+    background: var(--cl-bg-input);
+    cursor: zoom-in;
+}
+.cl-var-thumb {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+}
+.cl-var-thumb-wrap .cl-var-caption {
+    font-size: 0.68em;
+    padding: 14px 4px 4px 4px;
+}
+.cl-var-fields {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+.cl-var-label-input {
+    padding: 6px 9px !important;
+    font-size: 0.82em !important;
+    font-weight: 600;
+}
+.cl-var-desc-input {
+    padding: 6px 9px !important;
+    font-size: 0.78em !important;
+    min-height: 54px;
+    resize: vertical;
+    line-height: 1.35;
+}
+.cl-var-row-actions {
+    display: flex;
+    gap: 6px;
+}
+.cl-var-row-actions .cl-card-btn {
+    margin: 0;
+    padding: 5px 8px;
+    font-size: 0.76em;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+}
+.cl-var-row-actions .cl-var-btn-rm-img,
+.cl-var-row-actions .cl-var-btn-del {
+    flex: 0 0 auto;
+    padding: 5px 9px;
+}
+
+/* ==========================================
+   Variation Stack Picker Modal
+   ========================================== */
+.cl-var-picker-box {
+    max-width: 480px !important;
+    max-height: 86dvh;
+    display: flex;
+    flex-direction: column;
+    box-sizing: border-box;
+}
+.cl-var-picker-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 12px;
+}
+.cl-var-picker-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(125px, 1fr));
+    gap: 10px;
+    overflow-y: auto;
+    padding: 2px;
+    scrollbar-width: thin;
+    scrollbar-color: rgba(255, 255, 255, 0.15) transparent;
+}
+.cl-var-picker-grid::-webkit-scrollbar { width: 6px; }
+.cl-var-picker-grid::-webkit-scrollbar-thumb { background-color: rgba(255, 255, 255, 0.15); border-radius: 10px; }
+.cl-var-pick-card {
+    border: 2px solid var(--cl-border);
+    border-radius: 10px;
+    overflow: hidden;
+    cursor: pointer;
+    transition: transform 0.15s, border-color 0.15s, box-shadow 0.15s;
+    background: var(--cl-bg-input);
+    position: relative;
+}
+.cl-var-pick-card:hover {
+    border-color: var(--cl-accent);
+    transform: translateY(-2px);
+}
+.cl-var-pick-card.active-item {
+    border-color: var(--cl-accent);
+    box-shadow: 0 0 10px var(--cl-accent);
+}
+.cl-var-pick-img-wrap {
+    position: relative;
+    width: 100%;
+    aspect-ratio: 1 / 1;
+    overflow: hidden;
+    background: var(--cl-bg-input);
+}
+.cl-var-pick-img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+}
+.cl-var-pick-card .cl-var-caption {
+    font-size: 0.84em;
+    padding: 24px 8px 7px 8px;
+}
