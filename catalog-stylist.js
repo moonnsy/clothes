@@ -117,6 +117,50 @@ function shortenPrompt(prompt, maxChars = 72) {
     return first.slice(0, maxChars - 1).replace(/\s+\S*$/, '').trim() + '…';
 }
 
+function computeRegionCrop(polygons, imgW, imgH) {
+    if (!Array.isArray(polygons) || !imgW || !imgH) return null;
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    let count = 0;
+    for (const poly of polygons) {
+        if (!Array.isArray(poly)) continue;
+        for (const pt of poly) {
+            if (!Array.isArray(pt) || pt.length < 2) continue;
+            const x = Number(pt[0]);
+            const y = Number(pt[1]);
+            if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+            if (x < minX) minX = x;
+            if (y < minY) minY = y;
+            if (x > maxX) maxX = x;
+            if (y > maxY) maxY = y;
+            count++;
+        }
+    }
+    if (count < 3 || maxX <= minX || maxY <= minY) return null;
+
+    const boxW = maxX - minX;
+    const boxH = maxY - minY;
+    // Standalone item photos already frame the garment; only crop when it's a sub-region
+    if (boxW / imgW >= 0.78 && boxH / imgH >= 0.78) return null;
+
+    const cx = (minX + maxX) / 2;
+    const cy = (minY + maxY) / 2;
+    const pad = 1.25;
+    const size = Math.min(Math.max(boxW, boxH) * pad, Math.min(imgW, imgH));
+    if (size <= 0) return null;
+
+    let cropX = cx - size / 2;
+    let cropY = cy - size / 2;
+    cropX = Math.max(0, Math.min(imgW - size, cropX));
+    cropY = Math.max(0, Math.min(imgH - size, cropY));
+
+    return {
+        widthPct: +(imgW / size * 100).toFixed(2),
+        heightPct: +(imgH / size * 100).toFixed(2),
+        leftPct: +(-cropX / size * 100).toFixed(2),
+        topPct: +(-cropY / size * 100).toFixed(2),
+    };
+}
+
 function parseDataJsText(text) {
     const trimmed = String(text || '').trim();
     const eq = trimmed.indexOf('=');
@@ -222,7 +266,9 @@ export function buildCatalogIndex(rawLooks, baseUrl = '') {
             const prompt = String(r.prompt || '').trim();
             const isUnder = folder === 'items' && tags.includes(UNDER_TAG) && UNDER_CATS.has(cat);
             const slotKey = isUnder ? `${cat}:under` : cat;
-            return { id: r.id || '', cat, slotKey, prompt };
+            const polys = Array.isArray(r.polygons) ? r.polygons : (Array.isArray(r.polygon) ? [r.polygon] : null);
+            const crop = folder !== 'items' ? computeRegionCrop(polys, Number(raw.width), Number(raw.height)) : null;
+            return { id: r.id || '', cat, slotKey, prompt, crop };
         }).filter(r => r.prompt);
 
         if (normalizedRegions.length === 0) continue;
@@ -312,8 +358,9 @@ export function buildCatalogIndex(rawLooks, baseUrl = '') {
                 colorName: String(raw.colorName || '').trim(),
                 lookTitle: String(raw.title || '').trim(),
                 prompt: r.prompt,
-                thumb,
+                thumb: r.crop ? thumbUrl(fullImg, 1024) : thumb,
                 zoomImg,
+                crop: r.crop || null,
             };
             group.variants.push(variant);
             byCode.set(variant.code, { group, variant });
@@ -539,6 +586,7 @@ export function buildCustomOutfitResult(chosenEntries, title, reason) {
             colorName: variant.colorName,
             thumb: variant.thumb,
             zoomImg: variant.zoomImg,
+            crop: variant.crop || null,
             prompt: variant.prompt,
             group,
             variant,

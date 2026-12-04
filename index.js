@@ -4449,9 +4449,17 @@ function renderStylistResults() {
                         <div class="cl-stylist-color-dots"></div>
                     </div>
                 `);
-                $tile.find('img')
+                const $img = $tile.find('img')
                     .attr('src', entry.thumb)
                     .on('click', () => { if (entry.zoomImg || entry.thumb) openImageViewer(entry.zoomImg || entry.thumb); });
+                if (entry.crop) {
+                    $img.addClass('is-cropped').css({
+                        width: `${entry.crop.widthPct}%`,
+                        height: `${entry.crop.heightPct}%`,
+                        left: `${entry.crop.leftPct}%`,
+                        top: `${entry.crop.topPct}%`,
+                    });
+                }
 
                 // Interactive color variant dots: swap color locally at 0 token cost!
                 if (entry.variants && entry.variants.length > 1) {
