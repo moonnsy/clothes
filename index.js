@@ -13,6 +13,14 @@ import {
     collectPreviewReferences,
     collectKnownReferenceNames,
 } from './preview-gen.js';
+import {
+    loadCatalogIndex,
+    scoreAndShortlist,
+    formatShortlistForPrompt,
+    assemblePickedOutfit,
+    buildCustomOutfitResult,
+    estimateTokens,
+} from './catalog-stylist.js';
 
 const extensionName = "Clothes";
 const LOG_PREFIX = "[Clothes]";
@@ -668,6 +676,7 @@ function buildModal() {
                         <button class="cl-mode-btn" data-mode="catalog" title="Outfit catalog" aria-label="Outfit catalog"><i class="fa-solid fa-book-open"></i></button>
                     </div>
                     <div style="display:flex; align-items:center;">
+                        <i class="fa-solid fa-wand-magic-sparkles cl-settings-icon interactable" id="cl-btn-catalog-stylist" title="AI Stylist: pick outfits from Catalog by RP" style="margin-right:15px; font-size:1.05em;"></i>
                         <i class="fa-solid fa-arrow-up-right-from-square cl-settings-icon interactable" id="cl-btn-catalog-open" title="Open the catalog in a new tab" style="margin-right:15px; font-size:1.05em; display:none;"></i>
                         <i class="fa-solid fa-rotate-right cl-settings-icon interactable" id="cl-btn-catalog-reload" title="Reload the catalog" style="margin-right:15px; font-size:1.05em; display:none;"></i>
                         <i class="fa-solid fa-magnifying-glass cl-settings-icon interactable" id="cl-btn-search" title="Search by name or description" style="margin-right:15px; font-size:1.05em;"></i>
@@ -975,6 +984,44 @@ function buildModal() {
             </div>
         </div>
 
+        <!-- Catalog AI Stylist Modal (pick ready & mix-and-match outfits from catalog by RP) -->
+        <div id="cl-catalog-stylist-modal" class="cl-modal-overlay" style="display:none;">
+            <div class="cl-modal-box cl-stylist-box">
+                <div class="cl-var-picker-header">
+                    <h3 style="margin:0; color:#E5E7EB; font-size:1.05em; display:flex; align-items:center; gap:8px;">
+                        <i class="fa-solid fa-wand-magic-sparkles" style="color:var(--cl-accent);"></i>
+                        <span>Catalog Stylist (RP)</span>
+                    </h3>
+                    <div style="display:flex; gap:10px; align-items:center;">
+                        <i class="fa-solid fa-rotate-right cl-settings-icon interactable" id="cl-stylist-reload" title="Reload catalog data" style="margin:0; font-size:0.95em;"></i>
+                        <i class="fa-solid fa-xmark cl-close" id="cl-stylist-close"></i>
+                    </div>
+                </div>
+
+                <div class="cl-stylist-controls">
+                    <div class="cl-stylist-row">
+                        <span class="cl-label" style="margin:0 0 5px 0;">For</span>
+                        <div class="cl-catalog-add-chips" id="cl-stylist-who"></div>
+                    </div>
+                    <div class="cl-stylist-row">
+                        <span class="cl-label" style="margin:0 0 5px 0;">Mode</span>
+                        <div class="cl-catalog-add-chips" id="cl-stylist-mode">
+                            <div class="cl-tag-chip active" data-mode="all">Ready + Mix</div>
+                            <div class="cl-tag-chip" data-mode="looks">Ready looks</div>
+                            <div class="cl-tag-chip" data-mode="custom">Mix from items</div>
+                        </div>
+                    </div>
+                    <div class="cl-stylist-row">
+                        <input type="text" id="cl-stylist-ooc" class="cl-input-field" placeholder="Optional wish (e.g. warm coat, dark colors, formal...)" autocomplete="off">
+                    </div>
+                    <button class="cl-btn" id="cl-stylist-run" style="margin-top:4px;"><i class="fa-solid fa-wand-magic-sparkles"></i> Pick outfits from catalog</button>
+                    <div id="cl-stylist-status" class="cl-stylist-status"></div>
+                </div>
+
+                <div class="cl-stylist-results" id="cl-stylist-results"></div>
+            </div>
+        </div>
+
         <!-- Custom Confirm Delete Modal -->
         <div id="cl-custom-confirm-modal" class="cl-modal-overlay" style="display:none;">
             <div class="cl-modal-box" style="max-width:300px; text-align:center;">
@@ -1023,7 +1070,7 @@ function buildModal() {
         <!-- Full-screen preview viewer -->
         <div id="cl-image-viewer" style="display:none;">
             <div class="cl-viewer-stage" id="cl-viewer-stage">
-                <img id="cl-viewer-img" alt="Preview" draggable="false">
+                <img id="cl-viewer-img" alt="Preview" draggable="false" referrerpolicy="no-referrer">
             </div>
             <div class="cl-viewer-tools">
                 <button class="cl-viewer-btn" id="cl-viewer-zoom-out" title="Zoom out"><i class="fa-solid fa-magnifying-glass-minus"></i></button>
@@ -1570,6 +1617,7 @@ function updateSectionChrome() {
     $('.cl-tabs').toggle(!catalogSection);
     $('#cl-btn-search, #cl-btn-filter-active, #cl-btn-sort, #cl-btn-clear-all').toggle(!catalogSection);
     $('#cl-btn-catalog-open, #cl-btn-catalog-reload').toggle(catalogSection);
+    $('#cl-btn-catalog-stylist').toggle(catalogSection || currentMode === 'clothes');
     fitHeader();
 }
 
@@ -1607,6 +1655,7 @@ function applySection(section) {
         $('#cl-edit-subcategory-wrapper').hide();
         $('#cl-btn-suggest-edit').hide();
         $('#cl-variations-block').hide();
+        $('#cl-btn-catalog-stylist').hide();
     } else {
         $('#cl-edit-label-name').text('Name');
         $('#cl-edit-label-desc').text('Outfit Description (Context)');
@@ -1615,6 +1664,7 @@ function applySection(section) {
         $('#cl-edit-subcategory-wrapper').show();
         $('#cl-btn-suggest-edit').show();
         $('#cl-variations-block').show();
+        $('#cl-btn-catalog-stylist').show();
     }
 
     renderTabs();
@@ -2110,6 +2160,26 @@ function bindEvents() {
     $('#cl-var-picker-close, #cl-var-picker-done').on('click', closeVariationPicker);
     $('#cl-variation-picker-modal').on('click', function(e) {
         if (e.target === this) closeVariationPicker();
+    });
+
+    // Catalog AI Stylist modal events
+    $('#cl-btn-catalog-stylist').on('click', openCatalogStylistModal);
+    $('#cl-stylist-close').on('click', closeCatalogStylistModal);
+    $('#cl-catalog-stylist-modal').on('click', function(e) {
+        if (e.target === this) closeCatalogStylistModal();
+    });
+    $('#cl-stylist-reload').on('click', () => runCatalogStylistLoadOnly(true));
+    $('#cl-stylist-run').on('click', () => runCatalogStylist());
+    $('#cl-stylist-ooc').on('keydown', (e) => {
+        if (e.key === 'Enter') {
+            e.preventDefault();
+            runCatalogStylist();
+        }
+    });
+    $('#cl-stylist-mode').on('click', '.cl-tag-chip', function() {
+        $('#cl-stylist-mode .cl-tag-chip').removeClass('active');
+        $(this).addClass('active');
+        stylistState.mode = $(this).attr('data-mode') || 'all';
     });
 
     // API Profiles events
@@ -4100,6 +4170,367 @@ function openVariationPicker(itemId) {
 
 function closeVariationPicker() {
     $('#cl-variation-picker-modal').hide();
+}
+
+// --- CATALOG AI STYLIST (RP -> CATALOG PICKER) ---
+const stylistState = {
+    who: null, // { entity, type }
+    mode: 'all', // 'all' | 'looks' | 'custom'
+    busy: false,
+    results: [],
+    vibe: '',
+    tokensUsed: 0,
+};
+
+function getStylistTargets() {
+    const targets = catalogTargets();
+    if (npcSection && currentEntity) {
+        targets.push({ entity: currentEntity, type: 'npc' });
+    }
+    return targets;
+}
+
+function renderStylistWhoChips() {
+    const $who = $('#cl-stylist-who').empty();
+    const targets = getStylistTargets();
+    if (!stylistState.who || !targets.some(t => t.entity === stylistState.who.entity && t.type === stylistState.who.type)) {
+        const matchCurrent = targets.find(t => t.entity === currentEntity && t.type === currentType);
+        stylistState.who = matchCurrent || targets[0] || null;
+    }
+    targets.forEach(t => {
+        const on = stylistState.who && stylistState.who.entity === t.entity && stylistState.who.type === t.type;
+        const icon = t.type === 'user' ? 'fa-user' : (t.type === 'npc' ? 'fa-user-group' : 'fa-masks-theater');
+        $('<div class="cl-tag-chip">')
+            .toggleClass('active', on)
+            .append($('<i>').addClass(`fa-solid ${icon}`), document.createTextNode(' ' + t.entity))
+            .on('click', () => {
+                stylistState.who = t;
+                renderStylistWhoChips();
+            })
+            .appendTo($who);
+    });
+}
+
+function openCatalogStylistModal() {
+    renderStylistWhoChips();
+    $('#cl-catalog-stylist-modal').css('display', 'flex');
+    if (stylistState.results.length === 0) {
+        runCatalogStylistLoadOnly(false);
+    }
+}
+
+function closeCatalogStylistModal() {
+    $('#cl-catalog-stylist-modal').hide();
+}
+
+async function runCatalogStylistLoadOnly(forceReload = false) {
+    const url = safeCatalogUrl();
+    if (!url) {
+        $('#cl-stylist-status').css('color', '#f59e0b').text('No catalog URL configured in Settings → Outfit Catalog.');
+        return null;
+    }
+    $('#cl-stylist-status').css('color', '').text(forceReload ? 'Reloading catalog data...' : 'Loading catalog...');
+    try {
+        const idx = await loadCatalogIndex(url, { forceReload });
+        $('#cl-stylist-status').css('color', '').text(
+            `Catalog ready: ${idx.stats.looksCount} looks · ${idx.stats.itemGroupsCount} items (${idx.stats.totalVariants} with colors)`
+        );
+        return idx;
+    } catch (e) {
+        console.error(LOG_PREFIX, e);
+        $('#cl-stylist-status').css('color', '#ef4444').text('Could not load catalog: ' + e.message);
+        return null;
+    }
+}
+
+/** Gathers the last ~10 RP messages + target profile for the Catalog Stylist. */
+function gatherStylistRPContext(entityName, entityType) {
+    const base = gatherRPContextForEntity(entityName, entityType);
+    const stContext = getContext();
+    const rawChat = (Array.isArray(stContext?.chat) ? stContext.chat : [])
+        .filter(m => m && !m.is_system && typeof m.mes === 'string' && m.mes.trim());
+    const lines = [];
+    let budget = 4500;
+    for (let i = rawChat.length - 1; i >= 0 && lines.length < 10 && budget > 0; i--) {
+        const m = rawChat[i];
+        const speaker = m.name || (m.is_user ? (stContext?.name1 || 'User') : (stContext?.name2 || 'Character'));
+        let body = m.mes.trim();
+        if (body.length > 650) body = body.slice(0, 650) + '...';
+        const line = `${speaker}: ${body}`;
+        lines.unshift(line);
+        budget -= line.length;
+    }
+    return { ...base, chatText: lines.join('\n\n').trim() };
+}
+
+async function runCatalogStylist() {
+    if (stylistState.busy) return;
+    if (!stylistState.who) {
+        toastr.warning('Select who the outfit is for.');
+        return;
+    }
+
+    const url = safeCatalogUrl();
+    if (!url) {
+        toastr.error('Set the catalog URL in Settings → Outfit Catalog first.');
+        return;
+    }
+
+    const $btn = $('#cl-stylist-run');
+    const oldHtml = $btn.html();
+    stylistState.busy = true;
+    $btn.prop('disabled', true).html('<i class="fa-solid fa-spinner fa-spin"></i> Loading catalog...');
+
+    try {
+        const index = await loadCatalogIndex(url);
+        const target = stylistState.who;
+        const mode = stylistState.mode || 'all';
+        const wish = String($('#cl-stylist-ooc').val() || '').trim();
+        const rp = gatherStylistRPContext(target.entity, target.type);
+        const preferRu = detectPreferRussian(wish);
+
+        // --- STAGE 1: Cheap scene brief (~500-900 tokens) ---
+        $btn.html('<i class="fa-solid fa-spinner fa-spin"></i> Reading RP scene (1/2)...');
+        $('#cl-stylist-status').css('color', '').text('Step 1/2: analyzing scene & character...');
+
+        const ctxParts = [`TARGET: ${rp.targetName} (${rp.roleLabel})`];
+        if (rp.profileText) ctxParts.push(`PROFILE:\n${rp.profileText.slice(0, 1200)}`);
+        if (rp.scenarioText) ctxParts.push(`SCENARIO:\n${rp.scenarioText.slice(0, 500)}`);
+        if (rp.chatText) ctxParts.push(`RECENT RP (last messages):\n${rp.chatText}`);
+        if (wish) ctxParts.push(`USER WISH: ${wish}`);
+
+        const stage1Prompt = `You are a wardrobe stylist analyzing a roleplay scene to filter a clothing catalog for ${rp.targetName}.
+Determine ${rp.targetName}'s gender/audience ("women", "men", or "kids") strictly from their profile and RP.
+Pick 2 to 4 matching tags ONLY from this catalog list: ${index.availableTags.slice(0, 20).join(', ')}.
+Also give 6 to 10 English/Russian keywords for garment types, fabrics, colors, weather, mood, and the needed clothing slots from: dress, top, outerwear, bottom, legwear, shoes, bag, headwear, jewelry, accessory.
+
+${ctxParts.join('\n\n')}
+
+Return ONLY valid JSON:
+{
+  "audience": "women" | "men" | "kids",
+  "tags": ["..."],
+  "keywords": ["..."],
+  "slots": ["..."],
+  "vibe": "1 short sentence summarizing the scene & style (${preferRu ? 'in Russian' : 'in English'})"
+}`;
+
+        const stage1Raw = await callClothesLLM(stage1Prompt, { temperature: 0.4, maxTokens: 500 });
+        const brief = extractJsonFromLLM(stage1Raw) || { audience: 'women', tags: [], keywords: [], slots: ['top', 'bottom', 'shoes'], vibe: '' };
+
+        // --- LOCAL FILTERING (0 tokens) ---
+        const shortlist = scoreAndShortlist(index, brief, mode);
+        const shortlistText = formatShortlistForPrompt(shortlist);
+        if (!shortlistText) {
+            throw new Error(`No catalog items matched audience "${shortlist.audience}".`);
+        }
+
+        // --- STAGE 2: Final curated selection (~1.8k-3k tokens) ---
+        $btn.html('<i class="fa-solid fa-spinner fa-spin"></i> Picking outfits (2/2)...');
+        $('#cl-stylist-status').css('color', '').text('Step 2/2: selecting outfits from shortlisted catalog items...');
+
+        let countInstruction = '';
+        if (mode === 'looks') {
+            countInstruction = 'Pick 3 best-fitting READY LOOKS (type "look", using exact L-codes from READY LOOKS).';
+        } else if (mode === 'custom') {
+            countInstruction = 'Assemble 3 distinct, cohesive CUSTOM OUTFITS (type "custom", combining compatible exact I-codes from INDIVIDUAL ITEMS).';
+        } else {
+            countInstruction = 'Propose 3 to 4 options: 1-2 best-fitting READY LOOKS (type "look", using L-codes) AND 2 distinct CUSTOM OUTFITS (type "custom", combining compatible I-codes from INDIVIDUAL ITEMS).';
+        }
+
+        const stage2Prompt = `You are a fashion stylist curating outfits from a catalog for ${rp.targetName} (${shortlist.audience}).
+SCENE VIBE: ${brief.vibe || 'Match the roleplay context.'}
+${wish ? `USER WISH: ${wish}\n` : ''}
+${rp.chatText ? `RECENT RP EXCERPT:\n${rp.chatText.slice(-1800)}\n` : ''}
+CATALOG SHORTLIST:
+${shortlistText}
+
+TASK:
+${countInstruction}
+
+STRICT RULES:
+- Use ONLY exact codes from the shortlist above (L# for ready looks; I#.N for items — pick the color code I#.N that best matches the outfit palette!).
+- For custom outfits: NEVER combine "dress" with "top"+"bottom" together; always include footwear ("shoes") unless it is a barefoot/home scene; combine harmonious colors and weather-appropriate layers (outerwear, bag, jewelry/accessory when fitting).
+- Write "title" (2-4 words) and "reason" (1 short sentence) in ${preferRu ? 'Russian' : 'English'}.
+
+Return ONLY valid JSON:
+{
+  "picks": [
+    { "type": "look", "lookCode": "L1", "title": "...", "reason": "..." },
+    { "type": "custom", "itemCodes": ["I12.1", "I45.2", "I88.1"], "title": "...", "reason": "..." }
+  ]
+}`;
+
+        const stage2Raw = await callClothesLLM(stage2Prompt, { temperature: 0.75, maxTokens: 1200 });
+        const stage2Json = extractJsonFromLLM(stage2Raw);
+        const rawPicks = Array.isArray(stage2Json)
+            ? stage2Json
+            : (Array.isArray(stage2Json?.picks) ? stage2Json.picks : []);
+
+        const assembled = rawPicks
+            .map(p => assemblePickedOutfit(index, p))
+            .filter(Boolean);
+
+        if (assembled.length === 0) {
+            throw new Error('AI did not return valid catalog codes. Try again.');
+        }
+
+        stylistState.results = assembled;
+        stylistState.vibe = String(brief.vibe || '').trim();
+        stylistState.tokensUsed = estimateTokens(stage1Prompt) + estimateTokens(stage2Prompt);
+
+        $('#cl-stylist-status').css('color', '').text(
+            `${stylistState.vibe ? stylistState.vibe + ' · ' : ''}~${(stylistState.tokensUsed / 1000).toFixed(1)}k tokens`
+        );
+        renderStylistResults();
+    } catch (e) {
+        console.error(LOG_PREFIX, e);
+        $('#cl-stylist-status').css('color', '#ef4444').text('Failed: ' + e.message);
+        toastr.error('Catalog Stylist failed: ' + e.message);
+    } finally {
+        stylistState.busy = false;
+        $btn.prop('disabled', false).html(oldHtml);
+    }
+}
+
+function renderStylistResults() {
+    const $box = $('#cl-stylist-results').empty();
+    if (!stylistState.results.length) return;
+
+    const preferRu = detectPreferRussian(stylistState.vibe);
+
+    stylistState.results.forEach((outfit, idx) => {
+        const isLook = outfit.type === 'look';
+        const badgeText = isLook
+            ? (preferRu ? 'Готовый образ' : 'Ready Look')
+            : (preferRu ? 'Собран из вещей' : 'Custom Mix');
+
+        const $card = $(`
+            <div class="cl-stylist-card">
+                <div class="cl-stylist-card-head">
+                    <span class="cl-stylist-badge ${isLook ? 'is-look' : 'is-custom'}">${escapeHtml(badgeText)}</span>
+                    <div class="cl-stylist-card-title">${escapeHtml(outfit.title)}</div>
+                </div>
+                ${outfit.reason ? `<div class="cl-stylist-reason">${escapeHtml(outfit.reason)}</div>` : ''}
+                <div class="cl-stylist-media"></div>
+                <details class="cl-stylist-prompt-details">
+                    <summary>${preferRu ? 'Показать описание промпта' : 'Show assembled description'}</summary>
+                    <div class="cl-stylist-prompt-text"></div>
+                </details>
+                <div class="cl-stylist-card-actions">
+                    <button type="button" class="cl-btn cl-stylist-btn-preview"><i class="fa-solid fa-image"></i> Add + preview</button>
+                    <button type="button" class="cl-btn cl-btn-secondary cl-stylist-btn-add"><i class="fa-solid fa-plus"></i> Add</button>
+                </div>
+            </div>
+        `);
+
+        $card.find('.cl-stylist-prompt-text').text(outfit.description);
+        const $media = $card.find('.cl-stylist-media');
+
+        if (isLook) {
+            if (outfit.thumb) {
+                const $img = $('<img class="cl-stylist-look-img" alt="" loading="lazy" referrerpolicy="no-referrer">')
+                    .attr('src', outfit.thumb)
+                    .on('click', () => openImageViewer(outfit.zoomImg || outfit.thumb));
+                $media.append($img);
+            }
+        } else {
+            const $strip = $('<div class="cl-stylist-items-strip"></div>');
+            outfit.items.forEach((entry, itemIdx) => {
+                const $tile = $(`
+                    <div class="cl-stylist-item-tile">
+                        <div class="cl-stylist-item-img-wrap">
+                            <img class="cl-stylist-item-img" alt="" loading="lazy" referrerpolicy="no-referrer">
+                        </div>
+                        <div class="cl-stylist-item-meta">
+                            <div class="cl-stylist-item-cat">${escapeHtml(entry.catLabel)}</div>
+                            ${entry.colorName ? `<div class="cl-stylist-item-color">${escapeHtml(entry.colorName)}</div>` : ''}
+                        </div>
+                        <div class="cl-stylist-color-dots"></div>
+                    </div>
+                `);
+                $tile.find('img')
+                    .attr('src', entry.thumb)
+                    .on('click', () => { if (entry.zoomImg || entry.thumb) openImageViewer(entry.zoomImg || entry.thumb); });
+
+                // Interactive color variant dots: swap color locally at 0 token cost!
+                if (entry.variants && entry.variants.length > 1) {
+                    const $dots = $tile.find('.cl-stylist-color-dots');
+                    entry.variants.slice(0, 7).forEach(v => {
+                        const $dot = $('<button type="button" class="cl-stylist-dot"></button>')
+                            .toggleClass('active', v.code === entry.code)
+                            .css('background', v.color || '#9CA3AF')
+                            .attr('title', v.colorName || v.code)
+                            .on('click', (e) => {
+                                e.stopPropagation();
+                                const nextChosen = outfit.items.map((it, k) => ({
+                                    group: it.group,
+                                    variant: k === itemIdx ? v : it.variant,
+                                }));
+                                stylistState.results[idx] = buildCustomOutfitResult(nextChosen, outfit.title, outfit.reason);
+                                renderStylistResults();
+                            });
+                        $dots.append($dot);
+                    });
+                }
+                $strip.append($tile);
+            });
+            $media.append($strip);
+        }
+
+        $card.find('.cl-stylist-btn-add').on('click', () => addStylistOutfitToWardrobe(outfit, false));
+        $card.find('.cl-stylist-btn-preview').on('click', () => addStylistOutfitToWardrobe(outfit, true));
+        $box.append($card);
+    });
+}
+
+function addStylistOutfitToWardrobe(outfit, makePreview = false) {
+    const who = stylistState.who;
+    if (!who || !outfit) return;
+    const { entity, type } = who;
+
+    const newItem = {
+        id: generateId(),
+        category: 'clothes',
+        type: type,
+        folder: entity,
+        subCategory: 'outfit',
+        name: outfit.title || 'Catalog Outfit',
+        description: outfit.description,
+        images: [],
+        imageBase64: '',
+        tags: Array.isArray(outfit.tags) ? [...outfit.tags] : [],
+    };
+    if (type === 'npc') newItem.npc = entity;
+    clothesState.items.push(newItem);
+
+    if (type !== 'npc') {
+        const activeItems = getActiveItems('clothes');
+        if (!activeItems[entity] || !activeItems[entity].outfit) {
+            setActiveItem(entity, newItem.id, 'clothes', 'outfit');
+        }
+    }
+
+    saveState();
+    updateSTScriptVariables();
+    updateContext();
+    updateStorageStatus();
+
+    if (makePreview) {
+        closeCatalogStylistModal();
+        if (type === 'npc') {
+            $('.cl-mode-btn[data-mode="npc"]').trigger('click');
+            switchTab(entity, 'npc');
+            openEditView(newItem.id);
+        } else {
+            openWardrobeItem(entity, type, newItem.id);
+        }
+        generatePreviewForCurrentEdit();
+        return;
+    }
+
+    if (currentView === 'gallery') renderGallery();
+    toastr.success(`Added "${newItem.name}" to ${entity}'s wardrobe!`);
 }
 
 // --- API PROFILE LOGIC ---

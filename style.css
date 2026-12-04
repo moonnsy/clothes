@@ -907,3 +907,203 @@
     font-size: 0.84em;
     padding: 24px 8px 7px 8px;
 }
+
+/* ==========================================
+   Catalog AI Stylist Modal
+   ========================================== */
+.cl-stylist-box {
+    max-width: 520px !important;
+    max-height: 90dvh;
+    display: flex;
+    flex-direction: column;
+    box-sizing: border-box;
+}
+.cl-stylist-controls {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    flex-shrink: 0;
+}
+.cl-stylist-row {
+    display: flex;
+    flex-direction: column;
+}
+.cl-stylist-status {
+    font-size: 0.78em;
+    color: #9CA3AF;
+    line-height: 1.35;
+    min-height: 1.1em;
+}
+.cl-stylist-results {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    margin-top: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding-right: 2px;
+    scrollbar-width: thin;
+    scrollbar-color: rgba(255, 255, 255, 0.15) transparent;
+}
+.cl-stylist-results:empty {
+    display: none;
+}
+.cl-stylist-results::-webkit-scrollbar { width: 6px; }
+.cl-stylist-results::-webkit-scrollbar-thumb { background-color: rgba(255, 255, 255, 0.15); border-radius: 10px; }
+
+.cl-stylist-card {
+    background: rgba(255, 255, 255, 0.035);
+    border: 1px solid var(--cl-border);
+    border-radius: 12px;
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+.cl-stylist-card-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+.cl-stylist-badge {
+    font-size: 0.7em;
+    font-weight: 700;
+    padding: 3px 8px;
+    border-radius: 999px;
+    letter-spacing: 0.3px;
+    flex-shrink: 0;
+}
+.cl-stylist-badge.is-look {
+    background: rgba(141, 183, 213, 0.18);
+    color: var(--cl-accent);
+    border: 1px solid var(--cl-accent);
+}
+.cl-stylist-badge.is-custom {
+    background: rgba(255, 255, 255, 0.09);
+    color: #E5E7EB;
+    border: 1px solid var(--cl-border);
+}
+.cl-stylist-card-title {
+    font-size: 0.95em;
+    font-weight: 600;
+    color: #F3F4F6;
+}
+.cl-stylist-reason {
+    font-size: 0.8em;
+    color: #9CA3AF;
+    line-height: 1.4;
+}
+.cl-stylist-look-img {
+    width: 100%;
+    max-height: 240px;
+    object-fit: contain;
+    background: var(--cl-bg-input);
+    border-radius: 10px;
+    border: 1px solid var(--cl-border);
+    cursor: zoom-in;
+    display: block;
+}
+.cl-stylist-items-strip {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(92px, 1fr));
+    gap: 8px;
+}
+.cl-stylist-item-tile {
+    background: var(--cl-bg-input);
+    border: 1px solid var(--cl-border);
+    border-radius: 8px;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+}
+.cl-stylist-item-img-wrap {
+    width: 100%;
+    aspect-ratio: 1 / 1;
+    overflow: hidden;
+    background: rgba(0, 0, 0, 0.25);
+}
+.cl-stylist-item-img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+    cursor: zoom-in;
+}
+.cl-stylist-item-meta {
+    padding: 5px 6px 3px 6px;
+    text-align: center;
+}
+.cl-stylist-item-cat {
+    font-size: 0.72em;
+    font-weight: 600;
+    color: #E5E7EB;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.cl-stylist-item-color {
+    font-size: 0.67em;
+    color: #9CA3AF;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.cl-stylist-color-dots {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 4px;
+    padding: 3px 5px 6px 5px;
+}
+.cl-stylist-color-dots:empty {
+    display: none;
+}
+.cl-stylist-dot {
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    border: 1.5px solid rgba(255, 255, 255, 0.35);
+    padding: 0;
+    cursor: pointer;
+    transition: transform 0.15s, border-color 0.15s;
+}
+.cl-stylist-dot:hover {
+    transform: scale(1.18);
+}
+.cl-stylist-dot.active {
+    border-color: #fff;
+    box-shadow: 0 0 0 2px var(--cl-accent);
+}
+.cl-stylist-prompt-details {
+    font-size: 0.78em;
+    color: #9CA3AF;
+}
+.cl-stylist-prompt-details summary {
+    cursor: pointer;
+    user-select: none;
+    color: var(--cl-accent);
+}
+.cl-stylist-prompt-text {
+    margin-top: 6px;
+    padding: 8px;
+    background: var(--cl-bg-input);
+    border: 1px solid var(--cl-border);
+    border-radius: 8px;
+    color: #D1D5DB;
+    line-height: 1.4;
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+.cl-stylist-card-actions {
+    display: flex;
+    gap: 8px;
+    margin-top: 2px;
+}
+.cl-stylist-card-actions .cl-btn {
+    margin: 0;
+    padding: 9px 10px;
+    font-size: 0.85em;
+    flex: 1;
+}
