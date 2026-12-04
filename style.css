@@ -1114,3 +1114,118 @@
     font-size: 0.85em;
     flex: 1;
 }
+
+/* ==========================================
+   Header Right Controls & Dropdown Menu
+   ========================================== */
+.cl-header {
+    position: relative;
+    z-index: 50;
+}
+.cl-header-right {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+}
+.cl-header-icon-btn {
+    background: transparent;
+    border: none;
+    color: #9CA3AF;
+    width: 34px;
+    height: 34px;
+    border-radius: 8px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 1.05em;
+    cursor: pointer;
+    position: relative;
+    transition: color 0.2s, background 0.2s;
+    padding: 0;
+    flex-shrink: 0;
+}
+.cl-header-icon-btn:hover {
+    color: var(--cl-accent);
+    background: rgba(255, 255, 255, 0.06);
+}
+.cl-header-icon-btn.cl-close:hover {
+    color: #fff;
+}
+.cl-header-icon-btn.has-active {
+    color: var(--cl-accent);
+}
+.cl-header-icon-btn.has-active::after {
+    content: '';
+    position: absolute;
+    top: 6px;
+    right: 6px;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--cl-accent);
+}
+.cl-header-menu-wrap {
+    position: relative;
+}
+.cl-header-menu-list {
+    position: absolute;
+    top: calc(100% + 6px);
+    right: 0;
+    min-width: 190px;
+    padding: 6px;
+    background: var(--cl-bg-secondary);
+    border: 1px solid var(--cl-border);
+    border-radius: 10px;
+    box-shadow: 0 12px 28px rgba(0, 0, 0, 0.65);
+    backdrop-filter: blur(24px);
+    -webkit-backdrop-filter: blur(24px);
+    z-index: 1500;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+[data-cl-theme="auto"] .cl-header-menu-list {
+    background-color: var(--cl-bg-primary) !important;
+}
+.cl-header-menu-item {
+    width: 100%;
+    background: transparent;
+    border: none;
+    border-radius: 7px;
+    padding: 9px 11px;
+    color: #E5E7EB;
+    font-size: 0.86em;
+    font-family: inherit;
+    text-align: left;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    transition: background 0.15s, color 0.15s;
+    white-space: nowrap;
+}
+.cl-header-menu-item i {
+    width: 16px;
+    text-align: center;
+    color: #9CA3AF;
+    flex-shrink: 0;
+}
+.cl-header-menu-item:hover {
+    background: rgba(255, 255, 255, 0.08);
+    color: var(--cl-accent);
+}
+.cl-header-menu-item:hover i,
+.cl-header-menu-item.is-active,
+.cl-header-menu-item.is-active i {
+    color: var(--cl-accent);
+}
+.cl-header-menu-item.is-active {
+    background: rgba(255, 255, 255, 0.05);
+    font-weight: 600;
+}
+.cl-header-menu-sep {
+    height: 1px;
+    background: rgba(255, 255, 255, 0.08);
+    margin: 4px 6px;
+}

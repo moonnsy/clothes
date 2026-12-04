@@ -675,16 +675,22 @@ function buildModal() {
                         <button class="cl-mode-btn" data-mode="npc" title="NPC wardrobe" aria-label="NPC wardrobe"><i class="fa-solid fa-user-group"></i></button>
                         <button class="cl-mode-btn" data-mode="catalog" title="Outfit catalog" aria-label="Outfit catalog"><i class="fa-solid fa-book-open"></i></button>
                     </div>
-                    <div style="display:flex; align-items:center;">
-                        <i class="fa-solid fa-wand-magic-sparkles cl-settings-icon interactable" id="cl-btn-catalog-stylist" title="AI Stylist: pick outfits from Catalog by RP" style="margin-right:15px; font-size:1.05em;"></i>
-                        <i class="fa-solid fa-arrow-up-right-from-square cl-settings-icon interactable" id="cl-btn-catalog-open" title="Open the catalog in a new tab" style="margin-right:15px; font-size:1.05em; display:none;"></i>
-                        <i class="fa-solid fa-rotate-right cl-settings-icon interactable" id="cl-btn-catalog-reload" title="Reload the catalog" style="margin-right:15px; font-size:1.05em; display:none;"></i>
-                        <i class="fa-solid fa-magnifying-glass cl-settings-icon interactable" id="cl-btn-search" title="Search by name or description" style="margin-right:15px; font-size:1.05em;"></i>
-                        <i class="fa-solid fa-eye-slash cl-settings-icon interactable" id="cl-btn-filter-active" title="Toggle Equipped Items Only" style="margin-right:15px; font-size:1.1em;"></i>
-                        <i class="fa-solid fa-arrow-down-short-wide cl-settings-icon interactable" id="cl-btn-sort" title="Oldest first (tap for newest first)" style="margin-right:15px; font-size:1.1em;"></i>
-                        <i class="fa-solid fa-ban cl-settings-icon interactable" id="cl-btn-clear-all" title="Unequip All Outfits" style="margin-right:15px; font-size:1.1em;"></i>
-                        <i class="fa-solid fa-gear cl-settings-icon interactable" id="cl-btn-settings" title="Settings"></i>
-                        <i class="fa-solid fa-xmark cl-close" id="cl-btn-close"></i>
+                    <div class="cl-header-right">
+                        <button type="button" class="cl-header-icon-btn" id="cl-btn-catalog-stylist" title="AI Stylist: pick outfits from Catalog by RP" aria-label="AI Stylist"><i class="fa-solid fa-wand-magic-sparkles"></i></button>
+                        <div class="cl-header-menu-wrap" id="cl-header-menu-wrap">
+                            <button type="button" class="cl-header-icon-btn" id="cl-btn-header-menu" title="More actions" aria-label="More actions"><i class="fa-solid fa-ellipsis-vertical"></i></button>
+                            <div class="cl-header-menu-list" id="cl-header-menu-list" style="display:none;">
+                                <button type="button" class="cl-header-menu-item" id="cl-btn-catalog-open" style="display:none;"><i class="fa-solid fa-arrow-up-right-from-square"></i><span>Open catalog in new tab</span></button>
+                                <button type="button" class="cl-header-menu-item" id="cl-btn-catalog-reload" style="display:none;"><i class="fa-solid fa-rotate-right"></i><span>Reload catalog</span></button>
+                                <button type="button" class="cl-header-menu-item" id="cl-btn-search"><i class="fa-solid fa-magnifying-glass"></i><span>Search</span></button>
+                                <button type="button" class="cl-header-menu-item" id="cl-btn-filter-active"><i class="fa-solid fa-eye-slash"></i><span>Equipped only</span></button>
+                                <button type="button" class="cl-header-menu-item" id="cl-btn-sort"><i class="fa-solid fa-arrow-down-short-wide"></i><span id="cl-sort-label">Oldest first</span></button>
+                                <button type="button" class="cl-header-menu-item" id="cl-btn-clear-all"><i class="fa-solid fa-ban"></i><span>Unequip all</span></button>
+                                <div class="cl-header-menu-sep"></div>
+                                <button type="button" class="cl-header-menu-item" id="cl-btn-settings"><i class="fa-solid fa-gear"></i><span>Settings</span></button>
+                            </div>
+                        </div>
+                        <button type="button" class="cl-header-icon-btn cl-close" id="cl-btn-close" title="Close" aria-label="Close"><i class="fa-solid fa-xmark"></i></button>
                     </div>
                 </div>
 
@@ -1738,13 +1744,31 @@ function bindEvents() {
         }
     });
 
+    // Header dropdown menu
+    $('#cl-btn-header-menu').on('click', function(e) {
+        e.stopPropagation();
+        $('#cl-header-menu-list').toggle();
+    });
+    $('#cl-header-menu-list').on('click', '.cl-header-menu-item', function() {
+        $('#cl-header-menu-list').hide();
+    });
+    $(document).off('click.clheadermenu').on('click.clheadermenu', function(e) {
+        if (!$(e.target).closest('#cl-header-menu-wrap').length) {
+            $('#cl-header-menu-list').hide();
+        }
+    });
+
     $('#cl-btn-filter-active').on('click', function() {
         filterActiveOnly = !filterActiveOnly;
+        const $icon = $(this).find('i');
         if (filterActiveOnly) {
-            $(this).removeClass('fa-eye-slash').addClass('fa-eye').css('color', 'var(--cl-accent)');
+            $icon.removeClass('fa-eye-slash').addClass('fa-eye');
+            $(this).addClass('is-active');
         } else {
-            $(this).removeClass('fa-eye').addClass('fa-eye-slash').css('color', '');
+            $icon.removeClass('fa-eye').addClass('fa-eye-slash');
+            $(this).removeClass('is-active');
         }
+        updateHeaderMenuIndicator();
         renderGallery();
     });
 
@@ -2460,9 +2484,16 @@ function getSearchWords() {
     return normalizeForSearch(searchQuery).split(/\s+/).filter(Boolean);
 }
 
+function updateHeaderMenuIndicator() {
+    const searchOn = $('#cl-search-bar').is(':visible') || !!searchQuery.trim();
+    const newest = getSortOrder() === 'newest';
+    $('#cl-btn-header-menu').toggleClass('has-active', !!(searchOn || filterActiveOnly || newest));
+}
+
 function updateSearchButton() {
     const on = $('#cl-search-bar').is(':visible') || !!searchQuery.trim();
-    $('#cl-btn-search').css('color', on ? 'var(--cl-accent)' : '');
+    $('#cl-btn-search').toggleClass('is-active', on);
+    updateHeaderMenuIndicator();
 }
 
 function setSearchOpen(open) {
@@ -2485,10 +2516,13 @@ function getSortOrder() {
 function updateSortButton() {
     const newest = getSortOrder() === 'newest';
     $('#cl-btn-sort')
-        .toggleClass('fa-arrow-down-wide-short', newest)
-        .toggleClass('fa-arrow-down-short-wide', !newest)
-        .css('color', newest ? 'var(--cl-accent)' : '')
+        .toggleClass('is-active', newest)
         .attr('title', newest ? 'Newest first (tap for oldest first)' : 'Oldest first (tap for newest first)');
+    $('#cl-btn-sort i')
+        .toggleClass('fa-arrow-down-wide-short', newest)
+        .toggleClass('fa-arrow-down-short-wide', !newest);
+    $('#cl-sort-label').text(newest ? 'Newest first' : 'Oldest first');
+    updateHeaderMenuIndicator();
 }
 
 function renderGallery() {
