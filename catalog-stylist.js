@@ -241,18 +241,27 @@ export function buildCatalogIndex(rawLooks, baseUrl = '') {
     const readyLooks = [];
     const itemGroups = [];
     const groupMap = new Map();
-    const promptDedupe = new Set();
+    const promptToGroup = new Map(); // cat|normalizedPrompt -> group
     const byCode = new Map();
     const tagCounts = new Map();
 
     let lookCounter = 0;
 
-    for (const raw of (rawLooks || [])) {
+    // Index standalone `items` BEFORE outfit sheets so isolated garment photos
+    // always win prompt deduplication over full-scene (`plain: true`) looks.
+    const orderedLooks = [...(rawLooks || [])].sort((a, b) => {
+        const aItem = String(a?.folder || '').toLowerCase() === 'items' ? 0 : 1;
+        const bItem = String(b?.folder || '').toLowerCase() === 'items' ? 0 : 1;
+        return aItem - bItem;
+    });
+
+    for (const raw of orderedLooks) {
         if (!raw || typeof raw !== 'object') continue;
         const regions = Array.isArray(raw.regions) ? raw.regions : [];
         if (regions.length === 0) continue;
 
         const folder = String(raw.folder || '').trim().toLowerCase();
+        const isPlain = !!raw.plain;
         const tags = normTags(raw.tags);
         const audience = FOLDER_AUD[folder] || normAud(raw.audience);
         const fullImg = directImage(raw.image, baseUrl);
@@ -267,7 +276,11 @@ export function buildCatalogIndex(rawLooks, baseUrl = '') {
             const isUnder = folder === 'items' && tags.includes(UNDER_TAG) && UNDER_CATS.has(cat);
             const slotKey = isUnder ? `${cat}:under` : cat;
             const polys = Array.isArray(r.polygons) ? r.polygons : (Array.isArray(r.polygon) ? [r.polygon] : null);
-            const crop = folder !== 'items' ? computeRegionCrop(polys, Number(raw.width), Number(raw.height)) : null;
+            // `plain: true` looks are clean character illustrations without cutout circles,
+            // so their region polygons are placeholder boxes and must NOT be cropped.
+            const crop = (folder !== 'items' && !isPlain)
+                ? computeRegionCrop(polys, Number(raw.width), Number(raw.height))
+                : null;
             return { id: r.id || '', cat, slotKey, prompt, crop };
         }).filter(r => r.prompt);
 
@@ -315,9 +328,14 @@ export function buildCatalogIndex(rawLooks, baseUrl = '') {
         for (const r of normalizedRegions) {
             if (!OUTFIT_CATS.has(r.cat)) continue;
 
-            const promptKey = `${r.cat}|${audience.join(',')}|${r.prompt.toLowerCase()}`;
-            if (promptDedupe.has(promptKey)) continue;
-            promptDedupe.add(promptKey);
+            const promptKey = `${r.cat}|${r.prompt.replace(/\s+/g, ' ').trim().toLowerCase()}`;
+            const existingByPrompt = promptToGroup.get(promptKey);
+            if (existingByPrompt) {
+                // Keep the higher-priority standalone photo, but inherit any extra audience/tags
+                audience.forEach(a => { if (!existingByPrompt.audience.includes(a)) existingByPrompt.audience.push(a); });
+                tags.forEach(t => { if (!existingByPrompt.tags.includes(t)) existingByPrompt.tags.push(t); });
+                continue;
+            }
 
             const groupKey = raw.group
                 ? `g|${raw.group}|${r.cat}`
@@ -345,6 +363,7 @@ export function buildCatalogIndex(rawLooks, baseUrl = '') {
                 audience.forEach(a => { if (!group.audience.includes(a)) group.audience.push(a); });
                 tags.forEach(t => { if (!group.tags.includes(t)) group.tags.push(t); });
             }
+            promptToGroup.set(promptKey, group);
 
             const varIdx = group.variants.length + 1;
             const variant = {
