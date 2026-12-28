@@ -1416,25 +1416,239 @@ function openCatalogView(forceReload) {
     showView('catalog');
 }
 
-// --- ITEMS SENT FROM THE CATALOG ---
+// --- ITEMS SENT FROM THE CATALOG & PERSISTENT CATALOG STORAGE ---
 // The catalog site lives on another origin, so we can't see its buttons. Two ways in:
 // 1. Hooked: we download the page ourselves and show it with a small script of ours put
 //    in first. That script catches the site's copying (clipboard.writeText and
-//    execCommand('copy')) and posts the text here instead, so any version of the site
-//    works. Needs a host that lets other sites read its pages (GitHub Pages does).
+//    execCommand('copy')) and posts the text here instead, AND provides a virtual
+//    localStorage backed by a standalone file on the SillyTavern server
+//    (`user/files/clothes_catalog_storage.json` — never touching settings.json or
+//    tying state to one browser's cache). Needs a host with CORS (GitHub Pages has it).
 // 2. Direct: if the page can't be downloaded (a local server without CORS), it opens
-//    normally and we greet it; a site that knows the greeting posts the text itself.
-// Either way the message is { source: 'outfit-catalog', type: 'add-to-wardrobe', text,
-// title, categories } and we turn it into a card.
+//    normally and we greet it; a site that knows the greeting posts items here itself.
+
+const CATALOG_STORAGE_FILE = 'clothes_catalog_storage.json';
+const CATALOG_STORAGE_URL = `/user/files/${CATALOG_STORAGE_FILE}`;
+const CATALOG_STORAGE_MAX_KEYS = 200;
+const CATALOG_STORAGE_MAX_BYTES = 512 * 1024;
+
+let catalogStorageMap = {}; // key -> string value, persisted to user/files/clothes_catalog_storage.json
+let catalogStorageDirty = false;
+let catalogStorageSaveTimer = null;
+let catalogStorageWritePromise = null;
+
+function utf8ToBase64(str) {
+    const bytes = new TextEncoder().encode(str);
+    let binary = '';
+    for (let i = 0; i < bytes.length; i += 0x8000) {
+        binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    }
+    return btoa(binary);
+}
+
+function safeInlineJson(obj) {
+    return JSON.stringify(obj || {})
+        .replace(/</g, '\\u003c')
+        .replace(/>/g, '\\u003e')
+        .replace(/&/g, '\\u0026')
+        .replace(/\u2028/g, '\\u2028')
+        .replace(/\u2029/g, '\\u2029');
+}
+
+function sanitizeCatalogStorageMap(raw) {
+    const clean = {};
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return clean;
+    let count = 0;
+    let totalLen = 0;
+    for (const [k, v] of Object.entries(raw)) {
+        if (count >= CATALOG_STORAGE_MAX_KEYS) break;
+        if (typeof k !== 'string' || !k || typeof v !== 'string') continue;
+        if (totalLen + k.length + v.length > CATALOG_STORAGE_MAX_BYTES) continue;
+        clean[k] = v;
+        count++;
+        totalLen += k.length + v.length;
+    }
+    return clean;
+}
+
+/** Reads the catalog's saved storage from SillyTavern's server disk (`user/files/`). */
+async function loadCatalogStorage() {
+    await flushCatalogStorageSave();
+    try {
+        const res = await fetch(CATALOG_STORAGE_URL, { cache: 'no-store' });
+        if (res.status === 404) {
+            catalogStorageMap = {};
+            return catalogStorageMap;
+        }
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const parsed = await res.json();
+        catalogStorageMap = sanitizeCatalogStorageMap(parsed);
+        return catalogStorageMap;
+    } catch (e) {
+        console.warn(`${LOG_PREFIX} could not read ${CATALOG_STORAGE_FILE}:`, e);
+        return catalogStorageMap;
+    }
+}
+
+/** Persists `catalogStorageMap` to `user/files/clothes_catalog_storage.json` via `/api/files/upload`. */
+async function writeCatalogStorageToServer() {
+    if (!catalogStorageDirty) return;
+    catalogStorageDirty = false;
+    const payloadJson = JSON.stringify(sanitizeCatalogStorageMap(catalogStorageMap));
+    if (payloadJson.length > CATALOG_STORAGE_MAX_BYTES) {
+        console.warn(`${LOG_PREFIX} catalog storage exceeds ${CATALOG_STORAGE_MAX_BYTES} bytes, skipping save`);
+        return;
+    }
+    try {
+        const stContext = getContext();
+        const headers = (stContext && typeof stContext.getRequestHeaders === 'function')
+            ? stContext.getRequestHeaders()
+            : { 'Content-Type': 'application/json' };
+        const res = await fetch('/api/files/upload', {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({
+                name: CATALOG_STORAGE_FILE,
+                data: utf8ToBase64(payloadJson),
+            }),
+        });
+        if (!res.ok) {
+            const txt = await res.text().catch(() => '');
+            throw new Error(txt || `HTTP ${res.status}`);
+        }
+    } catch (e) {
+        console.error(`${LOG_PREFIX} failed to save ${CATALOG_STORAGE_FILE}:`, e);
+        catalogStorageDirty = true; // retry on next change or flush
+    }
+}
+
+function scheduleCatalogStorageSave() {
+    catalogStorageDirty = true;
+    clearTimeout(catalogStorageSaveTimer);
+    catalogStorageSaveTimer = setTimeout(() => {
+        catalogStorageSaveTimer = null;
+        flushCatalogStorageSave();
+    }, 350);
+}
+
+async function flushCatalogStorageSave() {
+    if (catalogStorageSaveTimer) {
+        clearTimeout(catalogStorageSaveTimer);
+        catalogStorageSaveTimer = null;
+    }
+    if (catalogStorageWritePromise) {
+        await catalogStorageWritePromise;
+    }
+    if (!catalogStorageDirty) return;
+    catalogStorageWritePromise = writeCatalogStorageToServer().finally(() => {
+        catalogStorageWritePromise = null;
+    });
+    await catalogStorageWritePromise;
+    // If another write arrived while we were uploading, flush it too
+    if (catalogStorageDirty) {
+        await flushCatalogStorageSave();
+    }
+}
+
+function handleCatalogStorageMessage(data) {
+    if (data.type === 'storage-set') {
+        const k = typeof data.key === 'string' ? data.key : '';
+        const v = typeof data.value === 'string' ? data.value : null;
+        if (!k || v === null) return;
+        const keys = Object.keys(catalogStorageMap);
+        if (!Object.prototype.hasOwnProperty.call(catalogStorageMap, k) && keys.length >= CATALOG_STORAGE_MAX_KEYS) return;
+        const next = { ...catalogStorageMap, [k]: v };
+        if (JSON.stringify(next).length > CATALOG_STORAGE_MAX_BYTES) return;
+        catalogStorageMap[k] = v;
+        scheduleCatalogStorageSave();
+    } else if (data.type === 'storage-remove') {
+        const k = typeof data.key === 'string' ? data.key : '';
+        if (k && Object.prototype.hasOwnProperty.call(catalogStorageMap, k)) {
+            delete catalogStorageMap[k];
+            scheduleCatalogStorageSave();
+        }
+    } else if (data.type === 'storage-clear') {
+        if (Object.keys(catalogStorageMap).length > 0) {
+            catalogStorageMap = {};
+            scheduleCatalogStorageSave();
+        }
+    }
+}
 
 // No allow-same-origin: the hooked page runs as an opaque origin, so it can't reach the
-// tavern. Its own saved state (localStorage) is unavailable there; the site copes.
+// tavern. Its localStorage is shimmed here and synced to user/files/clothes_catalog_storage.json.
 const CATALOG_SANDBOX = 'allow-scripts allow-popups allow-popups-to-escape-sandbox allow-forms allow-modals allow-downloads';
-const CATALOG_HOOK = `<script>(function () {
+
+function buildCatalogHook(initialStorage) {
+    const seedJson = safeInlineJson(initialStorage);
+    return `<script>(function () {
+  function post(msg) {
+    try { parent.postMessage(Object.assign({ source: 'outfit-catalog' }, msg), '*'); } catch (e) {}
+  }
   function send(text) {
     text = String(text == null ? '' : text);
-    if (text.trim()) parent.postMessage({ source: 'outfit-catalog', type: 'add-to-wardrobe', text: text, title: '', categories: [] }, '*');
+    if (text.trim()) post({ type: 'add-to-wardrobe', text: text, title: '', categories: [] });
   }
+  try {
+    var seed = ${seedJson};
+    var mem = Object.create(null);
+    Object.keys(seed).forEach(function (k) { mem[k] = String(seed[k]); });
+    var reserved = { getItem: 1, setItem: 1, removeItem: 1, clear: 1, key: 1, length: 1 };
+    var api = {
+      getItem: function (k) { k = String(k); return Object.prototype.hasOwnProperty.call(mem, k) ? mem[k] : null; },
+      setItem: function (k, v) {
+        k = String(k); v = String(v);
+        mem[k] = v;
+        post({ type: 'storage-set', key: k, value: v });
+      },
+      removeItem: function (k) {
+        k = String(k);
+        if (Object.prototype.hasOwnProperty.call(mem, k)) {
+          delete mem[k];
+          post({ type: 'storage-remove', key: k });
+        }
+      },
+      clear: function () {
+        mem = Object.create(null);
+        post({ type: 'storage-clear' });
+      },
+      key: function (i) {
+        var ks = Object.keys(mem);
+        return i >= 0 && i < ks.length ? ks[i] : null;
+      }
+    };
+    Object.defineProperty(api, 'length', {
+      get: function () { return Object.keys(mem).length; },
+      enumerable: false,
+      configurable: true
+    });
+    var storageObj = typeof Proxy === 'function' ? new Proxy(api, {
+      get: function (target, prop) {
+        if (prop in target) return target[prop];
+        if (typeof prop === 'string' && Object.prototype.hasOwnProperty.call(mem, prop)) return mem[prop];
+        return undefined;
+      },
+      set: function (target, prop, value) {
+        if (typeof prop === 'string' && !reserved[prop]) { api.setItem(prop, value); return true; }
+        return false;
+      },
+      deleteProperty: function (target, prop) {
+        if (typeof prop === 'string' && !reserved[prop]) { api.removeItem(prop); return true; }
+        return false;
+      },
+      has: function (target, prop) {
+        return (prop in target) || (typeof prop === 'string' && Object.prototype.hasOwnProperty.call(mem, prop));
+      },
+      ownKeys: function () { return Object.keys(mem); },
+      getOwnPropertyDescriptor: function (target, prop) {
+        if (typeof prop === 'string' && Object.prototype.hasOwnProperty.call(mem, prop)) {
+          return { enumerable: true, configurable: true, writable: true, value: mem[prop] };
+        }
+        return undefined;
+      }
+    }) : api;
+    Object.defineProperty(window, 'localStorage', { value: storageObj, configurable: true, enumerable: true });
+  } catch (e) {}
   try {
     var fake = {
       writeText: function (t) { send(t); return Promise.resolve(); },
@@ -1456,24 +1670,30 @@ const CATALOG_HOOK = `<script>(function () {
     return exec.apply(document, arguments);
   };
 })();<\/script>`;
+}
 
 /** The page with our <base> (so its own files still load from its host) and hook put first. */
-function injectCatalogHook(html, baseUrl) {
-    const head = `<base href="${escapeHtml(baseUrl)}">${CATALOG_HOOK}`;
+function injectCatalogHook(html, baseUrl, initialStorage) {
+    const head = `<base href="${escapeHtml(baseUrl)}">${buildCatalogHook(initialStorage)}`;
     const m = html.match(/<head[^>]*>/i);
     return m ? html.replace(m[0], m[0] + head) : head + html;
 }
 
 async function loadCatalogFrame(frame, url) {
+    const storagePromise = loadCatalogStorage();
     try {
-        const res = await fetch(url, { cache: 'no-cache' });
+        const [res, initialStorage] = await Promise.all([
+            fetch(url, { cache: 'no-cache' }),
+            storagePromise,
+        ]);
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const html = await res.text();
         if (frame.dataset.src !== url || !frame.isConnected) return; // replaced meanwhile
         frame.setAttribute('sandbox', CATALOG_SANDBOX);
         frame.dataset.mode = 'hooked';
-        frame.srcdoc = injectCatalogHook(html, res.url || url);
+        frame.srcdoc = injectCatalogHook(html, res.url || url, initialStorage);
     } catch (e) {
+        await storagePromise;
         if (frame.dataset.src !== url || !frame.isConnected) return;
         console.info(`${LOG_PREFIX} catalog can't be downloaded (${e.message}); opening it directly`);
         frame.dataset.mode = 'direct';
@@ -1505,7 +1725,12 @@ function onCatalogMessage(event) {
     // Only the catalog frame we opened; any other window is ignored
     if (!frame || event.source !== frame.contentWindow) return;
     const data = event.data;
-    if (!data || data.source !== 'outfit-catalog' || data.type !== 'add-to-wardrobe') return;
+    if (!data || data.source !== 'outfit-catalog') return;
+    if (data.type === 'storage-set' || data.type === 'storage-remove' || data.type === 'storage-clear') {
+        handleCatalogStorageMessage(data);
+        return;
+    }
+    if (data.type !== 'add-to-wardrobe') return;
     const text = typeof data.text === 'string' ? data.text.trim().slice(0, CATALOG_TEXT_LIMIT) : '';
     if (!text) return;
     const title = typeof data.title === 'string' ? data.title.trim().slice(0, 80) : '';
@@ -1612,6 +1837,7 @@ function confirmCatalogAdd(makePreview = false) {
 
 function bindCatalogAdd() {
     window.addEventListener('message', onCatalogMessage);
+    window.addEventListener('pagehide', () => { flushCatalogStorageSave(); });
     $('#cl-btn-catalog-add-cancel').on('click', closeCatalogAddModal);
     $('#cl-btn-catalog-add-ok').on('click', () => confirmCatalogAdd(false));
     $('#cl-btn-catalog-add-preview').on('click', () => confirmCatalogAdd(true));
@@ -1795,6 +2021,7 @@ function bindEvents() {
 
     $('#cl-btn-close').on('click', () => {
         hideModalFromTop();
+        flushCatalogStorageSave();
         saveState();
         updateContext();
     });
